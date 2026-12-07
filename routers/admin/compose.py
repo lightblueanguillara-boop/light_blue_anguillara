@@ -234,6 +234,7 @@ async def send_marketing(d: MarketingDraft, request: Request, admin=Depends(get_
 
     settings = await get_settings()
     base = await _context('marketing', None, settings)
+    reply_to = messaging.guest_reply_to(settings) or None     # se l'iscritto risponde, arriva a te
     sent, failed, errors, first_html = 0, 0, [], None
     for addr in targets:
         full = (subs[addr].get('name') or '').strip()
@@ -242,7 +243,7 @@ async def send_marketing(d: MarketingDraft, request: Request, admin=Depends(get_
         subject, html_body, text = await _build(settings, d, variables, unsub_url)
         first_html = first_html or html_body
         rec = await send_email_async(addr, subject, html_body, text=text, key='marketing', details=True,
-                                     headers={'List-Unsubscribe': f'<{unsub_url}>'})
+                                     reply_to=reply_to, headers={'List-Unsubscribe': f'<{unsub_url}>'})
         if rec['status'] == 'inviata':
             sent += 1
         else:

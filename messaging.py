@@ -284,7 +284,7 @@ def _buttons_html(buttons) -> str:
     for label, url, primary in buttons:
         style = (f'background:{ACQUA};color:#ffffff;border:1px solid {ACQUA}' if primary else
                  f'background:#ffffff;color:{ACQUA_DARK};border:1px solid {ACQUA}')
-        out += (f'<a href="{html.escape(url)}" style="display:inline-block;margin:4px 8px 4px 0;padding:12px 24px;'
+        out += (f'<a href="{html.escape(url)}" style="display:inline-block;margin:4px 6px;padding:12px 24px;'
                 f'border-radius:999px;text-decoration:none;font-weight:700;font-size:14px;{style}">{html.escape(label)}</a>')
     return out
 
@@ -335,7 +335,8 @@ def compose_email(settings: dict, subject: str, body: str, buttons=(), *, unsubs
     paragraphs = [p for p in body.split('\n\n') if p.strip()]
     pre = next((p for p in paragraphs if not p.lower().startswith('ciao')), paragraphs[0] if paragraphs else '')
     btns = _buttons_html(buttons)
-    inner = text_to_html(body) + (f'<div style="margin-top:8px">{btns}</div>' if btns else '')
+    # pulsanti centrati sotto il testo (in tutte le email)
+    inner = text_to_html(body) + (f'<div style="margin-top:12px;text-align:center">{btns}</div>' if btns else '')
     html_body = wrap_email(settings, subject, inner, unsubscribe_url=unsubscribe_url, preheader=pre)
     text = body
     if buttons:

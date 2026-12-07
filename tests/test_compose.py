@@ -89,7 +89,8 @@ def test_marketing_personal_name_and_unsubscribe(client, auth, mongo, sent_email
     assert 'Ciao,' in by_to['anonimo@example.com']['html'] and '{nome}' not in by_to['anonimo@example.com']['html']
     for x in by_to.values():
         assert ACQUA in x['html'] and 'Disiscriviti' in x['html'] and '/disiscrizione?token=' in x['html']
-        assert 'List-Unsubscribe' in x['headers']
+        assert 'List-Unsubscribe' in x['headers'] and x.get('reply_to')          # le risposte arrivano al gestore
+        assert 'text-align:center' in x['html']                                   # pulsante centrato
     log = client.get('/api/admin/marketing/logs', headers=auth).json()[0]
     assert log['body'].startswith('Ciao {nome}') and log['sent_count'] == 2
 
@@ -137,3 +138,16 @@ def test_custom_templates_create_edit_delete(client, auth, mongo):
     assert key not in listed and 'auguri_pasqua' not in listed and 'sconto_ritorno' not in listed
     # rimettiamo come prima per gli altri test
     mongo.message_templates.update_many({}, {'$unset': {'deleted': ''}})
+
+
+def test_reply_to_general_email_then_optional_override(client, auth, mongo, sent_emails):
+    """Le risposte degli ospiti vanno all'email generale; «Rispondi a» (facoltativo) la sostituisce."""
+    b = _manual(client, auth, ci=20, co=23)['booking']
+    draft = {'kind': 'booking', 'id': b['id'], 'subject': 'Ciao', 'body': 'Ciao {nome}'}
+    client.put('/api/admin/settings', headers=auth, json={'villa_email': 'info@casa-esempio.it', 'email_reply_to': ''})
+    client.post('/api/admin/email/compose/send', headers=auth, json=draft)
+    assert sent_emails[-1]['reply_to'] == 'info@casa-esempio.it'
+    client.put('/api/admin/settings', headers=auth, json={'email_reply_to': 'personale@esempio.it'})
+    client.post('/api/admin/email/compose/send', headers=auth, json=draft)
+    assert sent_emails[-1]['reply_to'] == 'personale@esempio.it'
+    assert client.put('/api/admin/settings', headers=auth, json={'email_reply_to': 'non-valida'}).status_code == 422
