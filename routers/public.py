@@ -26,6 +26,18 @@ async def root():
     return {"app": "Light Blue - Anguillara Sabazia", "status": "ok"}
 
 
+@router.get("/health")
+async def health():
+    """Controllo di salute per Railway: risponde 200 solo se anche il database risponde.
+    Così un aggiornamento che non riesce a partire non sostituisce la versione funzionante."""
+    from fastapi.responses import JSONResponse
+    try:
+        await db.command('ping')
+    except Exception:
+        return JSONResponse(status_code=503, content={"status": "database non raggiungibile"})
+    return {"status": "ok"}
+
+
 @router.get("/villa/info")
 async def villa_info():
     s = await get_settings()

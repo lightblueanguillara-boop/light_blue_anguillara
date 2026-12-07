@@ -81,6 +81,8 @@ async def security_headers(request: Request, call_next):
     response.headers.setdefault('X-Frame-Options', 'DENY')
     response.headers.setdefault('Referrer-Policy', 'strict-origin-when-cross-origin')
     response.headers.setdefault('Strict-Transport-Security', 'max-age=31536000; includeSubDomains')
+    # Il server (api.…) non deve mai comparire su Google: è solo il "motore" del sito
+    response.headers.setdefault('X-Robots-Tag', 'noindex, nofollow')
     if request.url.path.startswith('/api/admin'):
         response.headers.setdefault('Cache-Control', 'no-store')
     return response

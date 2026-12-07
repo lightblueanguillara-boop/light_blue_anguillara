@@ -51,6 +51,12 @@ def test_security_headers(client):
     r = client.get('/api/')
     assert r.headers['x-content-type-options'] == 'nosniff'
     assert r.headers['x-frame-options'] == 'DENY'
+    assert r.headers['x-robots-tag'] == 'noindex, nofollow'
+
+
+def test_health(client):
+    r = client.get('/api/health')
+    assert r.status_code == 200 and r.json() == {'status': 'ok'}
 
 
 def test_availability_validates_dates(client):
