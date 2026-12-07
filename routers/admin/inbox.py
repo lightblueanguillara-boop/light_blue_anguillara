@@ -5,7 +5,8 @@ from datetime import datetime, timezone
 import uuid
 
 from auth import get_current_admin
-from db import db
+from db import db, get_settings
+import messaging
 from email_helpers import send_email_async
 from models import MessageUpdate
 
@@ -38,10 +39,13 @@ async def reply_message(
     if not msg:
         raise HTTPException(404, 'Messaggio non trovato')
 
-    # Invia l'email reale
-    ok = await send_email_async(msg['email'], body.subject, body.html)
+    # Invia l'email reale, nella carta intestata del sito (la scheda nuova usa /admin/email/compose/send)
+    settings = await get_settings()
+    ok = await send_email_async(msg['email'], body.subject, messaging.wrap_email(settings, body.subject, body.html),
+                                key='manuale:libero', message_id=msg_id,
+                                reply_to=messaging.guest_reply_to(settings) or None)
     if not ok:
-        raise HTTPException(502, 'Invio email fallito — controlla le credenziali Resend')
+        raise HTTPException(502, 'Invio email fallito — controlla il registro email')
 
     # Crea l'oggetto risposta da salvare nel DB
     new_reply = {

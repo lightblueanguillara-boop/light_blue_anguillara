@@ -63,7 +63,10 @@ def test_all_seed_templates_use_only_documented_variables():
 # ------------------------------------------------------------------ modelli: seed e pannello
 def test_templates_seeded_and_listed(client, auth):
     items = client.get('/api/admin/messages/templates', headers=auth).json()
-    assert len(items) == 24 and len({i['key'] for i in items}) == 16   # 15 email + 9 WhatsApp
+    assert len(items) == 30 and len({i['key'] for i in items}) == 22   # 21 email + 9 WhatsApp
+    manual = [i for i in items if i['recipient'] == 'manuale']
+    assert len(manual) == 6 and all(i['channel'] == 'email' and 'link_prenota' in i['variables'] for i in manual)
+    assert {i['group'] for i in manual} == {'Risposte', 'Offerte'}
     wa = next(i for i in items if i['key'] == 'istruzioni_arrivo' and i['channel'] == 'whatsapp')
     assert wa['active'] and not wa['modified'] and 'wifi' in wa['variables'] and wa['when']
 

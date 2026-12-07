@@ -63,8 +63,8 @@ def _summary_html(meta: dict, size: int, attached: bool) -> str:
     note = ("<p>Il backup è <b>allegato</b> a questa email. Conservala: contiene i dati personali degli ospiti.</p>"
             if attached else
             "<p><b>Il file è troppo grande per l'email</b>: scaricalo dal pannello, in Impostazioni → Backup dei dati.</p>")
-    return (f'<div style="font-family:Arial,sans-serif;color:#2A333C;max-width:560px">'
-            f'<h2 style="font-weight:300">Backup dei dati — {when}</h2>{note}'
+    return (f'<div>'
+            f'<h2 style="font-weight:400;font-size:20px;margin:0 0 12px">Backup dei dati, {when}</h2>{note}'
             f'<table style="border-collapse:collapse;font-size:14px">{rows}</table>'
             f'<p style="color:#5C6A79;font-size:13px">Dimensione: {size / 1024:.0f} KB. '
             f'Per ripristinarlo serve il programma scripts/restore_backup.py del progetto.</p></div>')
@@ -82,8 +82,11 @@ async def email_backup(at: datetime | None = None) -> dict:
             attached = len(data) <= MAX_EMAIL_BYTES
             attachments = [{'filename': backup_filename(), 'content': base64.b64encode(data).decode(),
                             'content_type': 'application/gzip'}] if attached else None
-            ok = await send_email_async(ADMIN_NOTIFY_EMAIL, '[Light Blue] Backup dei dati',
-                                        _summary_html(meta, len(data), attached), attachments=attachments)
+            import messaging   # import locale: evita import circolari
+            subject = '[Light Blue] Backup dei dati'
+            ok = await send_email_async(ADMIN_NOTIFY_EMAIL, subject,
+                                        await messaging.owner_alert_html(subject, _summary_html(meta, len(data), attached)),
+                                        attachments=attachments, key='gestore:backup')
             result = {'ok': ok, 'size': len(data), 'error': None if ok else "Invio dell'email non riuscito"}
         except Exception as e:
             logging.exception('Backup non riuscito')

@@ -461,3 +461,19 @@ Prova reale finale, solo con il via del committente e una chiave di test: un'ema
 9. Prove, aggiornamento della documentazione del progetto, commit, riepilogo → via.
 
 Ogni fase finisce con le prove, il commit e un riepilogo semplice per il committente, poi **si aspetta il via**.
+
+---
+
+## Carta intestata unica e scheda «Scrivi email» (dicembre 2026)
+
+- **Tutte** le email usano la stessa grafica (`messaging.wrap_email` / `compose_email`): fascia blu acqua con il logo
+  (dalle Impostazioni), testo in scheda bianca, pulsanti blu acqua, recapiti e CIN in fondo. Vale per automatiche,
+  scritte a mano, marketing (con «Disiscriviti» e `List-Unsubscribe`) e avvisi al proprietario (`owner_alert_html`).
+- **Scheda «Scrivi email»** (`routers/admin/compose.py`, `EmailComposer.jsx`): menu a tendina dei modelli (gruppi
+  Risposte / Offerte / Prenotazione) o testo libero, testo normale con `{variabili}`, pulsante facoltativo, anteprima,
+  «Mandala a me per prova». Si usa da Inbox (`kind=message`), scheda prenotazione (`kind=booking`), Marketing
+  (`kind=marketing`, solo iscritti non disiscritti, `{nome}` personale; senza nome «Ciao {nome},» → «Ciao,»).
+- **Modelli da usare a mano**: `risposta_date_disponibili`, `risposta_date_non_disponibili`, `offerta_last_minute`,
+  `sconto_ritorno`, `auguri_stagione` (destinatario `manuale`, variabili `MANUAL_VARS`, nuova `{link_prenota}`).
+- Ogni invio passa da `send_email_async`: registro (`email_outbox`, chiavi `manuale:<modello>`, `marketing`, `gestore:*`),
+  blocco `EMAIL_SOLO_A`, limite giornaliero. Prima il marketing saltava questi controlli.

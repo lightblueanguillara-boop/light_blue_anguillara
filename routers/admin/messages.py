@@ -1,5 +1,6 @@
 """Pannello: modelli dei messaggi, registro email, coda WhatsApp, pulsante WhatsApp nelle schede."""
 import base64
+import uuid
 from datetime import date, datetime, timezone
 from typing import Literal, Optional
 
@@ -22,9 +23,15 @@ Channel = Literal['email', 'whatsapp']
 
 # ------------------------------------------------------------------ modelli
 def _public(t: dict) -> dict:
+    manual = T.is_manual(t['key'])
+    spec = messaging.template_buttons(t)
     return {
-        'key': t['key'], 'channel': t['channel'], 'title': T.TITLES.get(t['key'], t['key']),
-        'when': T.INFO.get(t['key'], ''), 'recipient': t.get('recipient', 'ospite'),
+        'key': t['key'], 'channel': t['channel'], 'title': t.get('title') or T.TITLES.get(t['key'], t['key']),
+        'when': T.INFO.get(t['key'], '') or (f"Da usare a mano{' o nel Marketing' if t.get('group') == 'Offerte' else ''}: creato da te"
+                                             if t['key'].startswith(T.CUSTOM_PREFIX) else ''),
+        'recipient': t.get('recipient', 'ospite'),
+        'group': t.get('group') if manual else None, 'custom': t['key'].startswith(T.CUSTOM_PREFIX),
+        'button_label': spec[0][0] if manual and spec else '', 'button_var': spec[0][1] if manual and spec else '',
         'subject': t.get('subject'), 'body': t['body'], 'active': t.get('active', True),
         'modified': t.get('body') != t.get('original_body') or t.get('subject') != t.get('original_subject'),
         'variables': T.allowed_vars(t['key']), 'order': t.get('order', 0),
@@ -33,21 +40,38 @@ def _public(t: dict) -> dict:
 
 async def _template(key: str, channel: str) -> dict:
     t = await db.message_templates.find_one({'key': key, 'channel': channel}, {'_id': 0})
-    if not t:
+    if not t or t.get('deleted'):
         raise HTTPException(404, 'Modello non trovato')
     return t
 
 
 @router.get("/admin/messages/templates")
 async def list_templates(admin=Depends(get_current_admin)):
-    docs = await db.message_templates.find({}, {'_id': 0}).sort('order', 1).to_list(200)
+    docs = await db.message_templates.find({'deleted': {'$ne': True}}, {'_id': 0}).sort('order', 1).to_list(500)
     return [_public(t) for t in docs]
+
+
+ButtonVar = Literal['', 'link_prenota', 'link_sito']
 
 
 class TemplateUpdate(BaseModel):
     subject: Optional[str] = Field(default=None, max_length=200)
     body: Optional[str] = Field(default=None, min_length=1, max_length=6000)
     active: Optional[bool] = None
+    # solo modelli da usare a mano
+    title: Optional[str] = Field(default=None, min_length=2, max_length=80)
+    group: Optional[Literal['Risposte', 'Offerte']] = None
+    button_label: Optional[str] = Field(default=None, max_length=60)
+    button_var: Optional[ButtonVar] = None
+
+
+class TemplateCreate(BaseModel):
+    title: str = Field(min_length=2, max_length=80)
+    group: Literal['Risposte', 'Offerte'] = 'Offerte'
+    subject: str = Field(min_length=1, max_length=200)
+    body: str = Field(min_length=1, max_length=6000)
+    button_label: str = Field(default='', max_length=60)
+    button_var: ButtonVar = ''
 
 
 def _check(key: str, channel: str, subject, body):
@@ -65,11 +89,48 @@ async def update_template(key: str, channel: Channel, payload: TemplateUpdate, a
     patch = payload.model_dump(exclude_unset=True)
     if channel == 'whatsapp':
         patch.pop('subject', None)
+    if not T.is_manual(key):        # titolo, gruppo e pulsante si cambiano solo nei modelli a mano
+        for f in ('title', 'group', 'button_label', 'button_var'):
+            patch.pop(f, None)
+    if 'button_label' in patch or 'button_var' in patch:
+        label = (patch.get('button_label', t.get('button_label')) or '').strip()
+        var = patch.get('button_var', t.get('button_var')) or ''
+        patch['button_label'], patch['button_var'] = (label, var) if label and var else ('', '')
     _check(key, channel, patch.get('subject', t.get('subject')), patch.get('body', t['body']))
     if patch:
         patch['updated_at'] = datetime.now(timezone.utc).isoformat()
         await db.message_templates.update_one({'key': key, 'channel': channel}, {'$set': patch})
     return _public(await _template(key, channel))
+
+
+@router.post("/admin/messages/templates")
+async def create_template(payload: TemplateCreate, admin=Depends(get_current_admin)):
+    """Nuovo modello da usare a mano (Inbox, scheda prenotazione; se «Offerte» anche nel Marketing)."""
+    key = f'{T.CUSTOM_PREFIX}{uuid.uuid4().hex[:10]}'
+    _check(key, 'email', payload.subject, payload.body)
+    label, var = payload.button_label.strip(), payload.button_var
+    now = datetime.now(timezone.utc).isoformat()
+    doc = {'key': key, 'channel': 'email', 'title': payload.title.strip(), 'group': payload.group,
+           'subject': payload.subject.strip(), 'body': payload.body, 'active': True, 'recipient': 'manuale',
+           'original_subject': payload.subject.strip(), 'original_body': payload.body, 'order': 1000,
+           'button_label': label if label and var else '', 'button_var': var if label and var else '',
+           'created_at': now, 'updated_at': now}
+    await db.message_templates.insert_one(dict(doc))
+    return _public(doc)
+
+
+@router.delete("/admin/messages/templates/{key}/email")
+async def delete_template(key: str, admin=Depends(get_current_admin)):
+    """Elimina un modello da usare a mano. Quelli di partenza restano segnati come eliminati (non tornano all'avvio)."""
+    if not T.is_manual(key):
+        raise HTTPException(400, 'Si possono eliminare solo i modelli da usare a mano')
+    t = await _template(key, 'email')
+    if key.startswith(T.CUSTOM_PREFIX):
+        await db.message_templates.delete_one({'key': key, 'channel': 'email'})
+    else:
+        await db.message_templates.update_one({'key': key, 'channel': 'email'}, {'$set': {
+            'deleted': True, 'updated_at': datetime.now(timezone.utc).isoformat()}})
+    return {'ok': True, 'key': t['key']}
 
 
 @router.post("/admin/messages/templates/{key}/{channel}/reset")
@@ -89,7 +150,8 @@ class PreviewRequest(BaseModel):
 
 
 async def _render_sample(p: PreviewRequest) -> dict:
-    if p.key not in T.KEYS:
+    doc = await db.message_templates.find_one({'key': p.key, 'channel': p.channel, 'deleted': {'$ne': True}}, {'_id': 0})
+    if p.key not in T.KEYS and not doc:
         raise HTTPException(404, 'Modello non trovato')
     _check(p.key, p.channel, p.subject, p.body)
     settings = await get_settings()
@@ -98,7 +160,8 @@ async def _render_sample(p: PreviewRequest) -> dict:
         return {'text': await short_links.shorten_text(messaging.render(p.body, variables))}
     booking = None if p.key in T.CONTACT_KEYS else messaging.SAMPLE_BOOKING
     subject, html, text, attachments = await messaging.build_template_email(
-        p.key, variables, settings, booking, subject=p.subject or '', body=p.body)
+        p.key, variables, settings, booking, subject=p.subject or '', body=p.body,
+        button_spec=messaging.template_buttons(doc or {'key': p.key}))
     return {'subject': subject, 'html': html, 'text': text, 'attachments': [a['filename'] for a in attachments],
             '_attachments': attachments}
 

@@ -97,12 +97,12 @@ async def _mark_paid(session_id: str, payment_intent: Optional[str]):
         logging.critical(f"Pagamento incassato ma prenotazione {tx['booking_id']} assente (sessione {session_id})")
         await notify('payment_orphan', amount=tx.get('amount'), tag=session_id)
         if ADMIN_NOTIFY_EMAIL:
-            asyncio.create_task(send_email_async(
-                ADMIN_NOTIFY_EMAIL,
-                '[Light Blue] ATTENZIONE: pagamento senza prenotazione',
+            subject = '[Light Blue] ATTENZIONE: pagamento senza prenotazione'
+            asyncio.create_task(send_email_async(ADMIN_NOTIFY_EMAIL, subject, await messaging.owner_alert_html(
+                subject,
                 f"<p>Stripe ha incassato la sessione <b>{session_id}</b> ma la prenotazione "
-                f"<b>{tx['booking_id']}</b> non esiste più. Verifica su Stripe e contatta l'ospite.</p>",
-            ))
+                f"<b>{tx['booking_id']}</b> non esiste più. Verifica su Stripe e contatta l'ospite.</p>"),
+                key='gestore:pagamento_orfano'))
         return
 
     booking = await db.bookings.find_one({'id': tx['booking_id']}, {'_id': 0})
@@ -133,15 +133,15 @@ async def _record_payment_on_closed(booking: dict, payment: dict, tx: dict) -> N
     logging.critical(f"Pagamento ricevuto su prenotazione chiusa {booking['id']} (stato {booking.get('status')})")
     await notify('payment_on_closed', booking=booking, amount=tx.get('amount'))
     if ADMIN_NOTIFY_EMAIL:
-        asyncio.create_task(send_email_async(
-            ADMIN_NOTIFY_EMAIL,
-            '[Light Blue] ATTENZIONE: pagamento su prenotazione chiusa',
+        subject = '[Light Blue] ATTENZIONE: pagamento su prenotazione chiusa'
+        asyncio.create_task(send_email_async(ADMIN_NOTIFY_EMAIL, subject, await messaging.owner_alert_html(
+            subject,
             f"<p>{html.escape(booking.get('guest_name') or 'Un ospite')} ha pagato <b>{tx.get('amount')} €</b> "
             f"per il soggiorno dal {booking.get('check_in')} al {booking.get('check_out')}, ma la prenotazione "
             f"era già chiusa (stato: {html.escape(str(booking.get('status')))}).</p>"
             "<p>La prenotazione <b>non</b> è stata riattivata. Aprila nel pannello e, se le date non sono più "
-            "disponibili, usa <i>Cancella e rimborsa</i>.</p>",
-        ))
+            "disponibili, usa <i>Cancella e rimborsa</i>.</p>"),
+            key='gestore:pagamento_su_chiusa'))
 
 
 async def _expire_session(session_id: str) -> str:

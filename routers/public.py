@@ -14,7 +14,7 @@ import logging
 import messaging
 import short_links
 from models import ContactMessage, ContactCreate, Subscriber, GalleryImage, _validate_iso_date, validate_stay
-from pricing import BLOCKING_STATUSES, compute_dual_pricing, dates_available, daterange
+from pricing import BLOCKING_STATUSES, compute_dual_pricing, dates_available, daterange, last_minute_window
 from notifications import notify
 from ratelimit import rate_limit, check_rate
 
@@ -172,9 +172,11 @@ async def last_minute():
     s = await get_settings()
     if not s.get('last_minute_enabled'):
         return {'enabled': False}
-    window = int(s.get('last_minute_window_days', 14))
-    today = datetime.now(timezone.utc).date()
-    end = today + timedelta(days=window)
+    lm = last_minute_window(s)
+    if not lm:
+        return {'enabled': False}
+    today, end, _ = lm
+    window = (end - today).days
     bookings = await db.bookings.find(
         {'status': {'$in': BLOCKING_STATUSES}}, {'_id': 0}
     ).to_list(10000)
@@ -212,9 +214,11 @@ async def last_minute():
         'enabled': True,
         'discount_percent': s.get('last_minute_discount_percent', 15.0),
         'window_days': window,
+        'nights_until': end.isoformat(),                          # ultima notte scontata
+        'valid_until': s.get('last_minute_end_date') or None,    # ultimo giorno per prenotare con lo sconto
         'title': s.get('last_minute_title', ''),
         'subtitle': s.get('last_minute_subtitle', ''),
-        'ranges': ranges[:6],
+        'ranges': ranges[:4],
     }
 
 

@@ -12,6 +12,9 @@ BOOKING_VARS = [
     'istruzioni_checkout', 'link_recensione', 'ore_risposta', 'link_sito', 'link_pannello', 'firma',
 ]
 CONTACT_VARS = ['nome', 'nome_completo', 'messaggio', 'telefono', 'link_sito', 'link_pannello', 'firma']
+# Modelli da usare a mano (scheda «Scrivi email»: Inbox, prenotazione, marketing). Le righe con dati che mancano spariscono.
+MANUAL_VARS = ['nome', 'nome_completo', 'data_arrivo', 'data_partenza', 'notti', 'telefono', 'indirizzo',
+               'link_sito', 'link_prenota', 'firma']
 
 EXTRA_VARS = {
     'richiesta_accettata': ['scadenza_pagamento', 'link_pagamento'],
@@ -24,6 +27,12 @@ BUTTONS = {
     'richiesta_accettata': [('Paga e conferma', 'link_pagamento', True)],
     'istruzioni_arrivo': [('Apri la mappa', 'link_mappa', False)],
     'grazie_recensione': [('Lascia una recensione', 'link_recensione', True)],
+    'risposta_date_disponibili': [('Prenota ora', 'link_prenota', True)],
+    'risposta_date_non_disponibili': [('Vedi le date libere', 'link_prenota', True)],
+    'offerta_last_minute': [('Vedi le date libere', 'link_prenota', True)],
+    'auguri_natale': [('Scopri la casa', 'link_sito', True)],
+    'auguri_pasqua': [('Vedi le date libere', 'link_prenota', True)],
+    'estate_lago': [('Prenota la tua estate', 'link_prenota', True)],
     'gestore_nuova_richiesta': [('Apri nel pannello', 'link_pannello', True)],
     'gestore_nuovo_messaggio': [('Rispondi dal pannello', 'link_pannello', True)],
     'gestore_pagamento_ricevuto': [('Apri nel pannello', 'link_pannello', True)],
@@ -51,6 +60,12 @@ INFO = {
     'gestore_nuova_richiesta': 'A te, quando arriva una nuova richiesta',
     'gestore_nuovo_messaggio': 'A te, quando qualcuno scrive dal sito',
     'gestore_pagamento_ricevuto': 'A te, quando un ospite paga e la prenotazione si conferma',
+    'risposta_date_disponibili': 'Da usare a mano: risposta a chi chiede se le date sono libere',
+    'risposta_date_non_disponibili': 'Da usare a mano: risposta quando le date sono già occupate',
+    'offerta_last_minute': 'Da usare a mano o nel Marketing: offerta per i prossimi giorni',
+    'auguri_natale': 'Da usare a mano o nel Marketing: auguri di Natale e buone feste',
+    'auguri_pasqua': 'Da usare a mano o nel Marketing: auguri di Buona Pasqua',
+    'estate_lago': "Da usare a mano o nel Marketing: invito per l'estate sul lago",
 }
 
 TITLES = {
@@ -63,13 +78,33 @@ TITLES = {
     'contatto_ricevuto': 'Messaggio ricevuto', 'gestore_nuova_richiesta': 'Nuova richiesta (a te)',
     'gestore_nuovo_messaggio': 'Nuovo messaggio dal sito (a te)',
     'gestore_pagamento_ricevuto': 'Pagamento ricevuto (a te)',
+    'risposta_date_disponibili': 'Risposta: date disponibili', 'risposta_date_non_disponibili': 'Risposta: date non disponibili',
+    'offerta_last_minute': 'Offerta last minute', 'auguri_natale': 'Auguri di Natale e buone feste',
+    'auguri_pasqua': 'Buona Pasqua', 'estate_lago': "Arriva l'estate sul lago",
 }
+
+# Gruppi del menu a tendina della scheda «Scrivi email»
+MANUAL_GROUPS = {
+    'risposta_date_disponibili': 'Risposte', 'risposta_date_non_disponibili': 'Risposte',
+    'offerta_last_minute': 'Offerte', 'auguri_natale': 'Offerte', 'auguri_pasqua': 'Offerte', 'estate_lago': 'Offerte',
+}
+MANUAL_KEYS = set(MANUAL_GROUPS)
+GROUPS = ('Risposte', 'Offerte')          # gli «Offerte» compaiono anche nel Marketing
+CUSTOM_PREFIX = 'custom_'                  # modelli creati dal proprietario
+REMOVED_KEYS = {'sconto_ritorno', 'auguri_stagione'}   # tolti: il server li cancella all'avvio
+
+
+def is_manual(key: str) -> bool:
+    """Modello da usare a mano (di partenza o creato dal proprietario)."""
+    return key in MANUAL_KEYS or str(key).startswith(CUSTOM_PREFIX)
 
 GESTORE_KEYS = {'gestore_nuova_richiesta', 'gestore_nuovo_messaggio', 'gestore_pagamento_ricevuto'}
 CONTACT_KEYS = {'contatto_ricevuto', 'gestore_nuovo_messaggio'}
 
 
 def allowed_vars(key: str) -> list:
+    if is_manual(key):
+        return MANUAL_VARS
     base = CONTACT_VARS if key in CONTACT_KEYS else BOOKING_VARS
     return base + EXTRA_VARS.get(key, [])
 
@@ -365,6 +400,61 @@ Partenza: {data_partenza}
 Ospiti: {ospiti}
 
 {link_pannello}"""),
+    # ------------------------------------------------------------------ modelli da usare a mano
+    dict(key='risposta_date_disponibili', channel='email', subject='Le date che cerchi sono libere', body="""Ciao {nome},
+
+grazie per averci scritto! Le date che cerchi sono libere.
+
+Puoi prenotare direttamente dal sito: scegli le date, invia la richiesta e ti rispondiamo al più presto.
+
+Per qualsiasi domanda rispondi pure a questa email.
+
+A presto,
+{firma}"""),
+    dict(key='risposta_date_non_disponibili', channel='email', subject='Le date che cerchi sono già occupate', body="""Ciao {nome},
+
+grazie per averci scritto! Purtroppo le date che cerchi sono già occupate.
+
+Sul sito trovi il calendario sempre aggiornato: se trovi altre date che ti vanno bene, saremo felici di ospitarti.
+
+A presto,
+{firma}"""),
+    dict(key='offerta_last_minute', channel='email', subject='Last minute sul Lago di Bracciano', body="""Ciao {nome},
+
+nei prossimi giorni abbiamo ancora qualche data libera e ti proponiamo un prezzo speciale per un soggiorno last minute ad Anguillara Sabazia.
+
+Sul sito trovi le date libere con lo sconto già applicato.
+
+Ti aspettiamo sul lago!
+{firma}"""),
+    dict(key='auguri_natale', channel='email', subject='Buone feste dal Lago di Bracciano', body="""Ciao {nome},
+
+da tutti noi di Light Blue tanti auguri di buon Natale e di un felice anno nuovo!
+
+Anguillara Sabazia d'inverno ha un fascino speciale: il lago calmo, il centro storico illuminato, le passeggiate sul lungolago.
+
+Se ti va di regalarti qualche giorno di relax, sul sito trovi le date libere.
+
+Buone feste!
+{firma}"""),
+    dict(key='auguri_pasqua', channel='email', subject='Buona Pasqua dal Lago di Bracciano', body="""Ciao {nome},
+
+ti auguriamo una serena Pasqua!
+
+La primavera è il momento ideale per scoprire il Lago di Bracciano: giornate più lunghe, passeggiate sul lungolago e gite in barca.
+
+Sul sito trovi le date ancora libere per i ponti di primavera.
+
+A presto,
+{firma}"""),
+    dict(key='estate_lago', channel='email', subject="Arriva l'estate sul Lago di Bracciano", body="""Ciao {nome},
+
+l'estate si avvicina e il lago è pronto ad accoglierti: spiagge a pochi passi, tramonti sull'acqua e serate nel centro storico di Anguillara Sabazia.
+
+Le date estive si riempiono in fretta: sul sito trovi quelle ancora libere.
+
+Ti aspettiamo sul lago!
+{firma}"""),
 ]
 
 KEYS = list(dict.fromkeys(t['key'] for t in SEED))

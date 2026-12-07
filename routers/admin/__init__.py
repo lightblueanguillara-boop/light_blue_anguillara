@@ -15,6 +15,7 @@ from .crm import router as crm_router
 from .inbox import router as inbox_router
 from .operations import router as operations_router
 from .reviews import router as reviews_router
+from .compose import router as compose_router
 
 router = APIRouter()
 router.include_router(auth_router)
@@ -27,3 +28,4 @@ router.include_router(inbox_router)
 router.include_router(crm_router)
 router.include_router(operations_router)
 router.include_router(reviews_router)
+router.include_router(compose_router)

@@ -217,12 +217,33 @@ class Subscriber(BaseModel):
     created_at: str = Field(default_factory=lambda: datetime.now(timezone.utc).isoformat())
 
 class SeasonalRate(BaseModel):
+    """Periodo con prezzo diverso. Date «MM-GG» = ogni anno (anche a cavallo d'anno, es. 12-20 → 01-06),
+    «AAAA-MM-GG» = solo quell'anno. Se due periodi si sovrappongono vince la priorità più alta."""
     id: str = Field(default_factory=lambda: str(uuid.uuid4()))
-    name: str
+    name: str = Field(min_length=1, max_length=80)
     start_date: str
     end_date: str
-    price_per_night: float
-    priority: int = 1
+    price_per_night: float = Field(gt=0, le=100000)
+    priority: int = Field(default=1, ge=1, le=10)
+
+    @model_validator(mode='after')
+    def _dates(self):
+        def kind(v):
+            try:
+                if len(v) == 10:
+                    datetime.strptime(v, '%Y-%m-%d')
+                    return 'unica'
+                if len(v) == 5:
+                    datetime.strptime(f'2000-{v}', '%Y-%m-%d')      # 2000 è bisestile: il 29 febbraio va bene
+                    return 'ricorrente'
+            except ValueError:
+                pass
+            raise ValueError(f'Data non valida nel periodo «{self.name}»: {v}')
+        if kind(self.start_date) != kind(self.end_date):
+            raise ValueError(f'Nel periodo «{self.name}» le due date devono essere entrambe «ogni anno» o entrambe con l\'anno')
+        if len(self.start_date) == 10 and self.end_date < self.start_date:
+            raise ValueError(f'Nel periodo «{self.name}» la fine è prima dell\'inizio')
+        return self
 
 class VillaSettings(BaseModel):
     id: str = 'global'
@@ -242,6 +263,7 @@ class VillaSettings(BaseModel):
     last_minute_enabled: bool = False
     last_minute_window_days: int = 14
     last_minute_discount_percent: float = 15.0
+    last_minute_end_date: str = ''          # facoltativa: dopo questo giorno l'offerta si spegne da sola
     last_minute_title: str = 'Last Minute'
     last_minute_subtitle: str = 'Sconto prossime date'
     # Modalità di prenotazione: 'request' (su richiesta, default) o 'instant' (pagamento immediato)
@@ -304,6 +326,7 @@ class SettingsUpdate(BaseModel):
     last_minute_enabled: Optional[bool] = None
     last_minute_window_days: Optional[int] = Field(default=None, ge=1, le=90)
     last_minute_discount_percent: Optional[float] = Field(default=None, ge=0, le=90)
+    last_minute_end_date: Optional[str] = Field(default=None, pattern=r'^(\d{4}-\d{2}-\d{2})?$')
     last_minute_title: Optional[str] = None
     last_minute_subtitle: Optional[str] = None
     booking_mode: Optional[Literal['instant', 'request']] = None

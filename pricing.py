@@ -1,5 +1,6 @@
 from datetime import datetime, timezone, timedelta, date
 from typing import Optional
+from zoneinfo import ZoneInfo
 
 from db import db, get_settings
 
@@ -58,6 +59,23 @@ def price_for_date(d: date, settings: dict, overrides: Optional[dict] = None) ->
     return rate_for_date(d, settings)[0]
 
 
+ROME = ZoneInfo('Europe/Rome')
+
+
+def last_minute_window(settings: dict, today: Optional[date] = None):
+    """Notti in offerta last minute: da oggi a oggi + «giorni di anticipo» (compresi), ora italiana.
+    None se l'offerta è spenta, lo sconto è zero o è passata la data di fine (si può prenotare con lo sconto
+    fino a quel giorno compreso). Stessa finestra della fascia «Last minute» della home."""
+    pct = float(settings.get('last_minute_discount_percent') or 0)
+    if not settings.get('last_minute_enabled') or pct <= 0:
+        return None
+    today = today or datetime.now(ROME).date()
+    end_date = (settings.get('last_minute_end_date') or '').strip()
+    if end_date and today.isoformat() > end_date:       # l'offerta è scaduta: si spegne da sola
+        return None
+    return today, today + timedelta(days=int(settings.get('last_minute_window_days', 14))), pct
+
+
 async def load_price_overrides(start: str, end: str) -> dict:
     """Prezzi personalizzati {YYYY-MM-DD: prezzo} per le notti in [start, end)."""
     docs = await db.price_overrides.find(
@@ -77,18 +95,29 @@ async def compute_dual_pricing(check_in: str, check_out: str):
     - deposit_amount: acconto calcolato sul totale rimborsabile
     - discount_percent: percentuale di sconto applicata
     - breakdown: elenco prezzi giornalieri
+
+    Last minute: se l'offerta è accesa, ogni notte che cade nella finestra (da oggi a oggi + giorni di anticipo)
+    costa il prezzo della notte meno lo sconto last minute. Le altre notti restano a prezzo pieno.
+    Lo sconto della tariffa non rimborsabile si applica poi sul totale già scontato.
     """
     settings = await get_settings()
     overrides = await load_price_overrides(check_in, check_out)
-    total = 0.0
-    nights = 0
+    window = last_minute_window(settings)
+    total = full_total = 0.0
+    nights = lm_nights = 0
     breakdown = []
     for d in daterange(check_in, check_out):
-        p = price_for_date(d, settings, overrides)
+        full = price_for_date(d, settings, overrides)
+        p = full
+        in_offer = bool(window and window[0] <= d <= window[1])
+        if in_offer:
+            p = round(full * (1 - window[2] / 100.0), 2)
+            lm_nights += 1
         total += p
+        full_total += full
         nights += 1
-        breakdown.append({'date': d.isoformat(), 'price': p})
-    
+        breakdown.append({'date': d.isoformat(), 'price': p, 'full_price': full, 'last_minute': in_offer})
+
     deposit_pct = settings.get('deposit_percent', 30.0)
     deposit = round(total * deposit_pct / 100.0, 2)
     
@@ -104,6 +133,11 @@ async def compute_dual_pricing(check_in: str, check_out: str):
         'deposit_percent': deposit_pct,
         'discount_percent': discount_pct,
         'breakdown': breakdown,
+        # offerta last minute (0 se nessuna notte è in offerta)
+        'last_minute_percent': window[2] if lm_nights else 0,
+        'last_minute_nights': lm_nights,
+        'last_minute_saving': round(full_total - total, 2),
+        'full_total': round(full_total, 2),
     }
 
 

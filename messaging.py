@@ -19,7 +19,7 @@ import short_links
 import whatsapp_queue
 from calendar_event import build_ics, google_calendar_link
 from db import db, get_settings, ADMIN_NOTIFY_EMAIL, FRONTEND_URL
-from email_helpers import _eur, _logo_html, is_placeholder_email, send_email_async
+from email_helpers import _eur, is_placeholder_email, send_email_async
 
 ROME = ZoneInfo('Europe/Rome')
 GIORNI = ['lunedì', 'martedì', 'mercoledì', 'giovedì', 'venerdì', 'sabato', 'domenica']
@@ -62,11 +62,14 @@ async def seed() -> int:
     """Crea i modelli mancanti. Non sovrascrive mai quelli modificati dal proprietario:
     aggiorna solo il «testo originale» (quello di «Ripristina») e i modelli mai toccati."""
     created = 0
+    await db.message_templates.delete_many({'key': {'$in': list(T.REMOVED_KEYS)}})
     for i, t in enumerate(T.SEED):
         subject = t.get('subject')
         doc = await db.message_templates.find_one({'key': t['key'], 'channel': t['channel']}, {'_id': 0})
         base = {'original_subject': subject, 'original_body': t['body'], 'order': i,
-                'recipient': 'gestore' if t['key'] in T.GESTORE_KEYS else 'ospite'}
+                'recipient': 'gestore' if t['key'] in T.GESTORE_KEYS else 'manuale' if t['key'] in T.MANUAL_KEYS else 'ospite'}
+        if t['key'] in T.MANUAL_GROUPS:
+            base['group'] = T.MANUAL_GROUPS[t['key']]
         if not doc:
             await db.message_templates.insert_one({
                 'key': t['key'], 'channel': t['channel'], 'subject': subject, 'body': t['body'], 'active': True,
@@ -82,9 +85,18 @@ async def seed() -> int:
 
 
 async def get_template(key: str, channel: str):
-    """Modello attivo, o None se manca o è spento."""
+    """Modello attivo, o None se manca, è spento o è stato eliminato."""
     tpl = await db.message_templates.find_one({'key': key, 'channel': channel}, {'_id': 0})
-    return tpl if tpl and tpl.get('active', True) else None
+    return tpl if tpl and tpl.get('active', True) and not tpl.get('deleted') else None
+
+
+def template_buttons(tpl: dict) -> list:
+    """Pulsante del modello: quello scelto dal proprietario (modelli a mano), altrimenti quello di partenza."""
+    if tpl and tpl.get('button_label') and tpl.get('button_var'):
+        return [(tpl['button_label'], tpl['button_var'], True)]
+    if tpl and tpl.get('button_label') == '':      # tolto dal proprietario
+        return []
+    return T.BUTTONS.get((tpl or {}).get('key'), [])
 
 
 # ------------------------------------------------------------------ dati per i testi
@@ -172,7 +184,7 @@ def common_vars(settings: dict) -> dict:
     address = settings.get('villa_address') or ''
     return {
         'indirizzo': address, 'link_mappa': _maps_link(address), 'telefono': _clean_phone(settings),
-        'link_sito': FRONTEND_URL, 'firma': settings.get('message_signature') or DEFAULT_SIGNATURE,
+        'link_sito': FRONTEND_URL, 'link_prenota': f'{FRONTEND_URL}/book', 'firma': settings.get('message_signature') or DEFAULT_SIGNATURE,
         'tassa_soggiorno': settings.get('tourist_tax_note') or '',
         'ora_checkin': settings.get('checkin_time') or '', 'ora_checkout': settings.get('checkout_time') or '',
         'come_arrivare': settings.get('arrival_directions') or '', 'parcheggio': settings.get('parking_info') or '',
@@ -235,7 +247,11 @@ def sample_vars(key: str, settings: dict) -> dict:
 
 # ------------------------------------------------------------------ email
 _URL_HTML = re.compile(r'https?://[^\s<]+')
-INK, MUTED, BG, BORDER = '#2A333C', '#5C6A79', '#FAF9F6', '#E5E0D8'
+# Carta intestata unica per TUTTE le email (automatiche, scritte a mano, marketing, avvisi al proprietario):
+# stessi colori del sito e del pannello (blu acqua del lago). Logo e recapiti vengono dalle Impostazioni.
+INK, MUTED, BG, BORDER = '#2A333C', '#66727E', '#EEF4F7', '#E2E8EC'
+ACQUA, ACQUA_DARK = '#2FA4C7', '#2490B0'
+FONT = "Manrope,'Segoe UI',Arial,Helvetica,sans-serif"
 
 
 def _linkify(escaped_line: str) -> str:
@@ -243,7 +259,7 @@ def _linkify(escaped_line: str) -> str:
         url, tail = m.group(0), ''
         while url and url[-1] in '.,;:!?)]}':
             tail, url = url[-1] + tail, url[:-1]
-        return f'<a href="{url}" style="color:{INK};text-decoration:underline">{url}</a>{tail}'
+        return f'<a href="{url}" style="color:{ACQUA_DARK};text-decoration:underline">{url}</a>{tail}'
     return _URL_HTML.sub(repl, escaped_line)
 
 
@@ -255,44 +271,84 @@ def _footer_lines(settings: dict) -> list:
     return [x for x in lines if x]
 
 
-def compose_email(settings: dict, subject: str, body: str, buttons=()) -> tuple:
-    """(html, testo) con la grafica del sito: logo, testo, pulsanti, piè di pagina con i recapiti."""
+def text_to_html(body: str) -> str:
+    """Testo normale → paragrafi HTML (a capo, righe vuote, link cliccabili). Nessun HTML scritto a mano."""
+    paragraphs = [p for p in re.sub(r'\n{3,}', '\n\n', (body or '').strip()).split('\n\n') if p.strip()]
+    return ''.join(
+        f'<p style="margin:0 0 16px 0;line-height:1.6">'
+        f"{'<br>'.join(_linkify(html.escape(x)) for x in p.split(chr(10)))}</p>" for p in paragraphs)
+
+
+def _buttons_html(buttons) -> str:
+    out = ''
+    for label, url, primary in buttons:
+        style = (f'background:{ACQUA};color:#ffffff;border:1px solid {ACQUA}' if primary else
+                 f'background:#ffffff;color:{ACQUA_DARK};border:1px solid {ACQUA}')
+        out += (f'<a href="{html.escape(url)}" style="display:inline-block;margin:4px 8px 4px 0;padding:12px 24px;'
+                f'border-radius:999px;text-decoration:none;font-weight:700;font-size:14px;{style}">{html.escape(label)}</a>')
+    return out
+
+
+def _header_html(settings: dict) -> str:
+    villa = html.escape(str(settings.get('villa_name') or 'Light Blue'))
+    from email_helpers import _logo_url
+    return (f'<tr><td align="center" bgcolor="{ACQUA}" style="background:{ACQUA};'
+            f'background-image:linear-gradient(135deg,{ACQUA},#43BCC4);border-radius:18px 18px 0 0;padding:24px 16px 20px">'
+            f'<img src="{_logo_url(settings)}" alt="{villa}" width="64" height="64" '
+            f'style="display:inline-block;border:3px solid #ffffff;border-radius:50%;background:#ffffff" />'
+            f'<div style="font-family:{FONT};font-size:12px;letter-spacing:2px;text-transform:uppercase;color:#ffffff;'
+            f'margin-top:10px">{villa}</div></td></tr>')
+
+
+def wrap_email(settings: dict, subject: str, inner_html: str, *, unsubscribe_url: str = None, preheader: str = '') -> str:
+    """La carta intestata: fascia blu acqua con il logo, testo in una scheda bianca, recapiti in fondo.
+    `inner_html` è il contenuto già pronto (paragrafi, pulsanti). Con `unsubscribe_url` aggiunge «Disiscriviti»."""
+    footer = '<br>'.join(html.escape(x) for x in _footer_lines(settings))
+    if unsubscribe_url:
+        villa = html.escape(str(settings.get('villa_name') or 'Light Blue'))
+        footer += (f'<br><br>Ricevi questa email perché ti sei iscritto alle comunicazioni di {villa}.<br>'
+                   f'<a href="{html.escape(unsubscribe_url)}" style="color:{MUTED};text-decoration:underline">'
+                   f'Disiscriviti</a> in qualsiasi momento.')
+    pre = html.escape(' '.join((preheader or '').split())[:110])
+    return (
+        f'<!DOCTYPE html><html lang="it"><head><meta charset="utf-8">'
+        f'<meta name="viewport" content="width=device-width"><meta name="color-scheme" content="light">'
+        f'<title>{html.escape(subject)}</title></head>'
+        f'<body style="margin:0;padding:0;background:{BG}">'
+        f'<div style="display:none;max-height:0;overflow:hidden;opacity:0">{pre}</div>'
+        f'<table role="presentation" width="100%" cellpadding="0" cellspacing="0" bgcolor="{BG}" style="background:{BG}"><tr>'
+        f'<td align="center" style="padding:24px 12px">'
+        f'<table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="max-width:560px">'
+        f'{_header_html(settings)}'
+        f'<tr><td bgcolor="#ffffff" style="background:#ffffff;border:1px solid {BORDER};border-top:0;'
+        f'border-radius:0 0 18px 18px;padding:28px 26px;font-family:{FONT};font-size:15px;color:{INK}">{inner_html}</td></tr>'
+        f'<tr><td style="padding:20px 8px;font-family:{FONT};font-size:12px;line-height:1.6;color:{MUTED};'
+        f'text-align:center">{footer}</td></tr>'
+        f'</table></td></tr></table></body></html>')
+
+
+def compose_email(settings: dict, subject: str, body: str, buttons=(), *, unsubscribe_url: str = None) -> tuple:
+    """(html, testo) di un'email scritta in testo normale, nella carta intestata del sito."""
     button_urls = {u for _, u, _ in buttons}
     lines = [ln for ln in body.split('\n') if ln.strip() not in button_urls]   # il link diventa il pulsante
     body = re.sub(r'\n{3,}', '\n\n', '\n'.join(lines)).strip()
     paragraphs = [p for p in body.split('\n\n') if p.strip()]
     pre = next((p for p in paragraphs if not p.lower().startswith('ciao')), paragraphs[0] if paragraphs else '')
-    pre = html.escape(' '.join(pre.split())[:110])
-    paras = ''.join(
-        f'<p style="margin:0 0 16px 0;line-height:1.6">'
-        f"{'<br>'.join(_linkify(html.escape(x)) for x in p.split(chr(10)))}</p>" for p in paragraphs)
-    btns = ''.join(
-        f'<a href="{html.escape(url)}" style="display:inline-block;margin:4px 8px 4px 0;padding:12px 22px;'
-        f'border-radius:4px;text-decoration:none;font-weight:600;'
-        + (f'background:{INK};color:#ffffff;border:1px solid {INK}' if primary else
-           f'background:#ffffff;color:{INK};border:1px solid {INK}')
-        + f'">{html.escape(label)}</a>' for label, url, primary in buttons)
-    footer = '<br>'.join(html.escape(x) for x in _footer_lines(settings))
-    html_body = (
-        f'<!DOCTYPE html><html lang="it"><head><meta charset="utf-8">'
-        f'<meta name="viewport" content="width=device-width"><title>{html.escape(subject)}</title></head>'
-        f'<body style="margin:0;padding:0;background:{BG}">'
-        f'<div style="display:none;max-height:0;overflow:hidden;opacity:0">{pre}</div>'
-        f'<table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="background:{BG}"><tr>'
-        f'<td align="center" style="padding:24px 12px">'
-        f'<table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="max-width:560px">'
-        f'<tr><td>{_logo_html(settings)}</td></tr>'
-        f'<tr><td style="background:#ffffff;border:1px solid {BORDER};border-radius:6px;padding:28px 24px;'
-        f'font-family:Manrope,Arial,sans-serif;font-size:15px;color:{INK}">{paras}'
-        + (f'<div style="margin-top:8px">{btns}</div>' if btns else '') +
-        f'</td></tr><tr><td style="padding:20px 8px;font-family:Arial,sans-serif;font-size:12px;'
-        f'line-height:1.6;color:{MUTED};text-align:center">{footer}</td></tr>'
-        f'</table></td></tr></table></body></html>')
+    btns = _buttons_html(buttons)
+    inner = text_to_html(body) + (f'<div style="margin-top:8px">{btns}</div>' if btns else '')
+    html_body = wrap_email(settings, subject, inner, unsubscribe_url=unsubscribe_url, preheader=pre)
     text = body
     if buttons:
         text += '\n\n' + '\n'.join(f'{label}: {url}' for label, url, _ in buttons)
     text += '\n\n--\n' + '\n'.join(_footer_lines(settings))
+    if unsubscribe_url:
+        text += f'\n\nPer non ricevere più queste email: {unsubscribe_url}'
     return html_body, text
+
+
+async def owner_alert_html(subject: str, inner_html: str) -> str:
+    """Avvisi al proprietario (backup, pagamenti da controllare): stessa carta intestata."""
+    return wrap_email(await get_settings(), subject, inner_html)
 
 
 def guest_reply_to(settings: dict) -> str:
@@ -303,17 +359,21 @@ def guest_reply_to(settings: dict) -> str:
 
 
 async def build_template_email(key: str, variables: dict, settings: dict, booking: dict = None,
-                               subject: str = None, body: str = None):
+                               subject: str = None, body: str = None, button_spec: list = None):
     """Prepara (oggetto, html, testo, allegati) di un modello email; None se il modello è spento."""
+    tpl = None
     if body is None:
         tpl = await get_template(key, 'email')
         if not tpl:
             return None
         subject, body = tpl.get('subject') or '', tpl['body']
+    if button_spec is None:
+        button_spec = template_buttons(tpl or await db.message_templates.find_one({'key': key, 'channel': 'email'}, {'_id': 0})
+                                       or {'key': key})
     subject = ' '.join(render(subject or '', variables).split())
     text = await short_links.shorten_text(render(body, variables))
     buttons = []
-    for label, var, primary in T.BUTTONS.get(key, []):
+    for label, var, primary in button_spec:
         if variables.get(var):
             buttons.append((label, await short_links.shorten(variables[var]), primary))
     attachments = []

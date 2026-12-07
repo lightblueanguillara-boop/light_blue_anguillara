@@ -402,7 +402,7 @@ def test_marketing_only_to_subscribers_with_unsubscribe_link(client, auth, mongo
     mongo.subscribers.insert_one({'id': 's2', 'email': 'ex@example.com'})
     mongo.unsubscribed.insert_one({'email': 'ex@example.com'})
     r = client.post('/api/admin/marketing/send', headers=auth, json={
-        'subject': 'Offerta', 'html_content': '<p>Ciao</p>',
+        'subject': 'Offerta', 'body': 'Ciao {nome},\n\nabbiamo una sorpresa.',
         'recipients': ['iscritto@example.com', 'ex@example.com', 'estraneo@example.com'],
     })
     assert r.status_code == 200, r.text
@@ -439,3 +439,56 @@ def test_analytics_twelve_consecutive_months(client, auth, mongo):
     assert t['revenue'] == 300 and t['nights'] == 3                 # solo gli ultimi 12 mesi
     assert t['revenue_prev'] == 200 and t['nights_prev'] == 2       # stessi mesi dell'anno prima
     assert 'reviews_pending' in t
+
+
+def test_last_minute_discount_applied_to_price(client, auth, mongo):
+    """La fascia «Last minute −X%» e il prezzo dicono la stessa cosa: lo sconto si applica davvero."""
+    mongo.settings.update_one({'id': 'global'}, {'$set': {
+        'last_minute_enabled': True, 'last_minute_window_days': 3, 'last_minute_discount_percent': 20.0,
+        'default_price_per_night': 100.0, 'non_refundable_discount_percent': 5.0, 'seasonal_rates': []}}, upsert=True)
+    # finestra: da oggi a oggi+3 compresi -> notti d(2), d(3) in offerta, d(4), d(5) a prezzo pieno
+    q = client.post('/api/quote', params={'check_in': d(2), 'check_out': d(6)}).json()
+    assert q['last_minute_nights'] == 2 and q['last_minute_percent'] == 20.0
+    assert q['refundable_total'] == 80 + 80 + 100 + 100 and q['full_total'] == 400 and q['last_minute_saving'] == 40
+    assert q['non_refundable_total'] == round(360 * 0.95, 2)            # non rimborsabile: sul totale già scontato
+    assert [n['last_minute'] for n in q['breakdown']] == [True, True, False, False]
+    lm = client.get('/api/villa/last-minute').json()
+    assert lm['enabled'] and lm['discount_percent'] == 20.0
+    # richiesta inviata: il prezzo salvato è quello scontato
+    from test_booking_requests import request_payload
+    r = client.post('/api/bookings/request', json=request_payload(1, 3))
+    assert r.status_code == 200, r.text
+    b = mongo.bookings.find_one({'check_in': d(1)})
+    assert b['total_price'] == 160.0
+    # offerta spenta: prezzo pieno
+    mongo.settings.update_one({'id': 'global'}, {'$set': {'last_minute_enabled': False}})
+    q = client.post('/api/quote', params={'check_in': d(2), 'check_out': d(4)}).json()
+    assert q['refundable_total'] == 200 and q['last_minute_nights'] == 0
+    assert client.get('/api/villa/last-minute').json() == {'enabled': False}
+
+
+def test_last_minute_end_date_and_banner_info(client, auth, mongo):
+    base = {'last_minute_enabled': True, 'last_minute_window_days': 5, 'last_minute_discount_percent': 10.0,
+            'default_price_per_night': 100.0, 'seasonal_rates': []}
+    mongo.settings.update_one({'id': 'global'}, {'$set': {**base, 'last_minute_end_date': d(3)}}, upsert=True)
+    lm = client.get('/api/villa/last-minute').json()
+    assert lm['enabled'] and lm['nights_until'] == d(5) and lm['valid_until'] == d(3) and len(lm['ranges']) <= 4
+    # data di fine passata: offerta spenta, prezzi pieni
+    mongo.settings.update_one({'id': 'global'}, {'$set': {'last_minute_end_date': d(-1)}})
+    assert client.get('/api/villa/last-minute').json() == {'enabled': False}
+    assert client.post('/api/quote', params={'check_in': d(1), 'check_out': d(2)}).json()['refundable_total'] == 100
+    # dal pannello: data sbagliata rifiutata
+    bad = client.put('/api/admin/settings', headers=auth, json={'last_minute_end_date': '31/12/2026'})
+    assert bad.status_code == 422
+
+
+def test_seasonal_rates_validation(client, auth):
+    ok = client.put('/api/admin/settings', headers=auth, json={'seasonal_rates': [
+        {'name': 'Natale', 'start_date': '12-20', 'end_date': '01-06', 'price_per_night': 150, 'priority': 2},
+        {'name': 'Ponte', 'start_date': '2027-06-01', 'end_date': '2027-06-03', 'price_per_night': 180, 'priority': 3}]})
+    assert ok.status_code == 200, ok.text
+    for rate in ({'name': 'X', 'start_date': '13-01', 'end_date': '12-31', 'price_per_night': 100},
+                 {'name': 'X', 'start_date': '06-01', 'end_date': '2027-06-30', 'price_per_night': 100},
+                 {'name': 'X', 'start_date': '2027-06-30', 'end_date': '2027-06-01', 'price_per_night': 100},
+                 {'name': 'X', 'start_date': '06-01', 'end_date': '06-30', 'price_per_night': 0}):
+        assert client.put('/api/admin/settings', headers=auth, json={'seasonal_rates': [rate]}).status_code == 422

@@ -25,13 +25,6 @@ def _logo_url(settings: dict = None) -> str:
     return f"{PUBLIC_API_URL}/api/brand/logo-256.png?v={v}"
 
 
-def _logo_html(settings: dict = None) -> str:
-    """Logo in testa alle email (preso dal server: cambia insieme al logo del sito)."""
-    villa = html.escape(str((settings or {}).get('villa_name') or 'Light Blue'))
-    return (f'<div style="text-align:center;margin:0 0 24px 0"><img src="{_logo_url(settings)}" alt="{villa}" '
-            f'width="72" height="72" style="display:inline-block;border:0;border-radius:50%" /></div>')
-
-
 def _it_date(iso: str) -> str:
     """Convert YYYY-MM-DD -> GG-MM-AAAA. Returns input on failure."""
     if not iso:
@@ -89,10 +82,11 @@ async def send_email_async(to_email: str, subject: str, html_body: str, headers:
                            ref_url: Optional[str] = None, attachments: Optional[list] = None, *,
                            text: Optional[str] = None, key: Optional[str] = None, booking_id: Optional[str] = None,
                            message_id: Optional[str] = None, reply_to: Optional[str] = None,
-                           resent_from: Optional[str] = None) -> bool:
+                           resent_from: Optional[str] = None, details: bool = False):
     """Invia un'email con Resend e la registra SEMPRE in email_outbox, qualunque sia l'esito.
 
     Mai bloccante: ritorna False in caso di problemi, senza sollevare errori.
+    Con details=True ritorna il record registrato (stato, motivo) invece di True/False.
     """
     import uuid
     from db import db, ADMIN_NOTIFY_EMAIL
@@ -129,10 +123,18 @@ async def send_email_async(to_email: str, subject: str, html_body: str, headers:
             from notifications import notify   # import locale: evita import circolari
             await notify('email_failed', to=to_email, subject=subject, url=ref_url, tag=f'{to_email}:{subject}')
     try:
-        await db.email_outbox.insert_one(record)
+        await db.email_outbox.insert_one(dict(record))
     except Exception:
         logging.exception('Registro email non aggiornato')
-    return ok
+    return record if details else ok
+
+
+BLOCK_REASONS = {
+    'solo_prove': "in questo momento le email partono solo verso gli indirizzi di prova (blocco di sicurezza attivo)",
+    'limite': 'raggiunto il numero massimo di email di oggi',
+    'non_attivo': 'il servizio email non è collegato',
+    'errore': 'il servizio email ha dato errore',
+}
 
 
 # =============================================================================
