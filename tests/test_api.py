@@ -416,3 +416,26 @@ def test_gallery_upload_rejects_non_images(client, auth):
     r = client.post('/api/admin/gallery/upload', headers=auth,
                     files={'file': ('x.html', b'<script>', 'text/html')}, data={'category': 'gallery'})
     assert r.status_code == 400
+
+
+def test_analytics_twelve_consecutive_months(client, auth, mongo):
+    from datetime import date
+    today = date.today()
+    mongo.bookings.insert_many([
+        {'id': 'an1', 'status': 'confirmed', 'payment_status': 'fully_paid', 'source': 'website',
+         'check_in': d(-1), 'check_out': d(2), 'total_price': 300},
+        {'id': 'an2', 'status': 'confirmed', 'payment_status': 'fully_paid', 'source': 'website',
+         'check_in': today.replace(year=today.year - 1, day=1).isoformat(),
+         'check_out': (today.replace(year=today.year - 1, day=1) + timedelta(days=2)).isoformat(), 'total_price': 200},
+        {'id': 'an3', 'status': 'confirmed', 'payment_status': 'fully_paid', 'source': 'website',
+         'check_in': '2001-01-10', 'check_out': '2001-01-12', 'total_price': 999},
+    ])
+    data = client.get('/api/admin/analytics', headers=auth).json()
+    months = [(m['year'], m['month']) for m in data['monthly']]
+    assert len(months) == 12 and months[-1] == (today.year, today.month)
+    for (y1, m1), (y2, m2) in zip(months, months[1:]):          # nessun mese saltato
+        assert (y2 * 12 + m2) - (y1 * 12 + m1) == 1
+    t = data['totals']
+    assert t['revenue'] == 300 and t['nights'] == 3                 # solo gli ultimi 12 mesi
+    assert t['revenue_prev'] == 200 and t['nights_prev'] == 2       # stessi mesi dell'anno prima
+    assert 'reviews_pending' in t

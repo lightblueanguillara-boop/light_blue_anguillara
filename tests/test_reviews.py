@@ -121,3 +121,11 @@ def test_request_review_on_demand(client, auth, mongo, sent_emails):
 def test_reviews_admin_requires_login(client):
     assert client.get('/api/admin/reviews').status_code in (401, 403)
     assert client.post('/api/admin/reviews/request', json={'booking_id': 'x', 'channel': 'email'}).status_code in (401, 403)
+
+
+def test_menu_badges(client, auth, mongo):
+    b = _past_stay(client, auth)
+    client.post(f"/api/reviews/{reviews.token_for(b['id'])}", json=GOOD)
+    out = client.get('/api/admin/badges', headers=auth).json()
+    assert out['reviews'] == 1 and set(out) == {'whatsapp', 'inbox', 'requests', 'reviews'}
+    assert client.get('/api/admin/badges').status_code in (401, 403)

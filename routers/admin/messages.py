@@ -254,6 +254,17 @@ async def whatsapp_count(admin=Depends(get_current_admin)):
     return {'pending': await W.pending_count()}
 
 
+@router.get("/admin/badges")
+async def badges(admin=Depends(get_current_admin)):
+    """Numeri accanto alle voci del menu: WhatsApp da inviare, messaggi nuovi, richieste, recensioni da approvare."""
+    return {
+        'whatsapp': await W.pending_count(),
+        'inbox': await db.contact_messages.count_documents({'status': 'new'}),
+        'requests': await db.bookings.count_documents({'status': 'request'}),
+        'reviews': await db.reviews.count_documents({'status': 'da_approvare'}),
+    }
+
+
 class QueueText(BaseModel):
     text: str = Field(min_length=1, max_length=4000)
 

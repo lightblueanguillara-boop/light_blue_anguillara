@@ -25,163 +25,79 @@ cloudinary.config(
     secure=True
 )
 
+def _month_keys(today, count=12, back=0):
+    """Gli ultimi `count` mesi di calendario (dal più vecchio al mese corrente), spostati indietro di `back` anni."""
+    y, m = today.year - back, today.month
+    keys = []
+    for _ in range(count):
+        keys.append((y, m))
+        m -= 1
+        if m == 0:
+            y, m = y - 1, 12
+    return list(reversed(keys))
+
+
+def _nights(b) -> int:
+    try:
+        d_in = datetime.strptime(str(b['check_in'])[:10], '%Y-%m-%d').date()
+        d_out = datetime.strptime(str(b['check_out'])[:10], '%Y-%m-%d').date()
+    except (KeyError, TypeError, ValueError):
+        return 0
+    return max(0, (d_out - d_in).days)
+
+
+def _month_of(b):
+    try:
+        d_in = datetime.strptime(str(b['check_in'])[:10], '%Y-%m-%d').date()
+    except (KeyError, TypeError, ValueError):
+        return None
+    return (d_in.year, d_in.month)
+
+
 @router.get("/admin/analytics")
 async def analytics(admin=Depends(get_current_admin)):
-    # Recupero tutte le prenotazioni
+    """Statistiche degli ultimi 12 mesi (per mese di arrivo) e confronto con gli stessi mesi dell'anno prima.
+    Guadagni: prenotazioni confermate e saldate. Notti: confermate e saldate + Airbnb/Booking."""
     bookings = await db.bookings.find({}, {'_id': 0}).to_list(10000)
+    today = datetime.now(timezone.utc).date()
 
-    now = datetime.now(timezone.utc).date()
+    paid = [b for b in bookings if b.get('status') == 'confirmed' and b.get('payment_status') == 'fully_paid']
+    external = [b for b in bookings if b.get('status') == 'external']
 
-    months = []
-    month_map = {}
+    def window(back):
+        keys = _month_keys(today, back=back)
+        rows = {k: {'year': k[0], 'month': k[1], 'label': f'{k[1]:02d}/{k[0]}', 'nights': 0, 'revenue': 0.0}
+                for k in keys}
+        for b in paid:
+            k = _month_of(b)
+            if k in rows:
+                try:
+                    rows[k]['revenue'] = round(rows[k]['revenue'] + float(b.get('total_price') or 0), 2)
+                except (TypeError, ValueError):
+                    logging.error(f"Importo non valido nella prenotazione {b.get('id')}")
+        for b in paid + external:
+            k = _month_of(b)
+            if k in rows:
+                rows[k]['nights'] += _nights(b)
+        return [rows[k] for k in keys]
 
-    # Generazione ultimi 12 mesi
-    base_date = now.replace(day=1)
-
-    for i in range(11, -1, -1):
-        target_date = (base_date - timedelta(days=i * 31)).replace(day=1)
-
-        key = f"{target_date.year}-{target_date.month}"
-
-        month_map[key] = len(months)
-
-        months.append({
-            'year': target_date.year,
-            'month': target_date.month,
-            'label': target_date.strftime('%b %Y'),
-            'nights': 0,
-            'revenue': 0.0
-        })
-
-    total_revenue_accumulated = 0.0
-    total_nights_accumulated = 0
-
-    # Booking confermate
-    confirmed_bookings = [
-        b for b in bookings
-        if b.get('status') == 'confirmed'
-    ]
-
-    # Booking confermate E pagate
-    paid_confirmed_bookings = [
-        b for b in bookings
-        if (
-            b.get('status') == 'confirmed'
-            and b.get('payment_status') == 'fully_paid'
-        )
-    ]
-
-    # Booking esterne
-    external_bookings = [
-        b for b in bookings
-        if b.get('status') == 'external'
-    ]
-
-    # --------------------------------------------------
-    # GUADAGNI → SOLO confermate e pagate
-    # --------------------------------------------------
-
-    for b in paid_confirmed_bookings:
-        try:
-            price_val = float(b.get('total_price', 0))
-
-            total_revenue_accumulated += price_val
-
-            raw_in = b.get('check_in')
-
-            if not raw_in:
-                continue
-
-            date_str_in = str(raw_in)[:10]
-
-            dt_in = datetime.strptime(
-                date_str_in,
-                '%Y-%m-%d'
-            ).date()
-
-            key = f"{dt_in.year}-{dt_in.month}"
-
-            if key in month_map:
-                idx = month_map[key]
-
-                months[idx]['revenue'] = round(
-                    months[idx]['revenue'] + price_val,
-                    2
-                )
-
-        except Exception as e:
-            logging.error(f"Errore revenue booking: {e}")
-            continue
-
-    # --------------------------------------------------
-    # NOTTI → confermate pagate + esterne
-    # --------------------------------------------------
-
-    nights_bookings = paid_confirmed_bookings + external_bookings
-
-    for b in nights_bookings:
-        try:
-            raw_in = b.get('check_in')
-            raw_out = b.get('check_out')
-
-            if not raw_in or not raw_out:
-                continue
-
-            date_str_in = str(raw_in)[:10]
-            date_str_out = str(raw_out)[:10]
-
-            dt_in = datetime.strptime(
-                date_str_in,
-                '%Y-%m-%d'
-            ).date()
-
-            dt_out = datetime.strptime(
-                date_str_out,
-                '%Y-%m-%d'
-            ).date()
-
-            diff = max(0, (dt_out - dt_in).days)
-
-            total_nights_accumulated += diff
-
-            key = f"{dt_in.year}-{dt_in.month}"
-
-            if key in month_map:
-                idx = month_map[key]
-
-                months[idx]['nights'] += diff
-
-        except Exception as e:
-            logging.error(f"Errore nights booking: {e}")
-            continue
-
+    months, previous = window(0), window(1)
+    confirmed = [b for b in bookings if b.get('status') == 'confirmed']
     return {
         'monthly': months,
-
         'totals': {
-            # SOLO confermate e pagate
-            'revenue': round(total_revenue_accumulated, 2),
-
-            # Confermate pagate + esterne
-            'nights': total_nights_accumulated,
-
-            # TUTTE le confermate
-            'confirmed_bookings': len(confirmed_bookings),
-
-            'pending_bookings': sum(
-                1 for b in bookings
-                if b.get('status') == 'pending'
-            ),
-
-            'external_bookings': len(external_bookings),
-
+            'revenue': round(sum(m['revenue'] for m in months), 2),
+            'revenue_prev': round(sum(m['revenue'] for m in previous), 2),
+            'nights': sum(m['nights'] for m in months),
+            'nights_prev': sum(m['nights'] for m in previous),
+            'confirmed_bookings': len(confirmed),
+            'pending_bookings': sum(1 for b in bookings if b.get('status') == 'pending'),
+            'external_bookings': len(external),
             # Richieste in attesa di risposta del proprietario
             'open_requests': sum(1 for b in bookings if b.get('status') == 'request'),
             'awaiting_payment': sum(1 for b in bookings if b.get('status') == 'awaiting_payment'),
-
-            'new_messages': await db.contact_messages.count_documents({
-                'status': 'new'
-            }),
+            'new_messages': await db.contact_messages.count_documents({'status': 'new'}),
+            'reviews_pending': await db.reviews.count_documents({'status': 'da_approvare'}),
         },
     }
 
