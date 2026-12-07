@@ -43,7 +43,7 @@ Questi sono i testi **di partenza**: dopo la fase 1 il proprietario potrà cambi
 | `{wifi}` | nome rete e password | ★ Impostazioni |
 | `{istruzioni_checkout}` | dove lasciare le chiavi, rifiuti… | ★ Impostazioni |
 | `{modalita_saldo}` | es. in contanti all'arrivo | ★ Impostazioni |
-| `{link_recensione}` | link Google / Airbnb | ★ Impostazioni |
+| `{link_recensione}` | link personale alla pagina recensione del sito (/recensione/<token>, vedi reviews.py) | automatico |
 | `{messaggio}` | testo scritto dall'ospite | modulo contatti |
 | `{link_pannello}` | link alla scheda nel pannello | solo messaggi al proprietario |
 | `{firma}` | Light Blue Anguillara | fisso (modificabile) |

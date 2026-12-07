@@ -10,6 +10,7 @@ from datetime import datetime, timedelta, timezone
 from zoneinfo import ZoneInfo
 
 import messaging
+import reviews
 import whatsapp_queue
 from db import db, get_settings
 from notifications import notify
@@ -76,8 +77,12 @@ async def run(now: datetime = None) -> dict:
 
     c = _conf(settings, 'grazie_recensione')
     if _reached(c, local):
-        done['grazie_recensione'] = await _each(
-            {**BASE, 'check_out': {'$gte': day(-2), '$lte': day(-1)}}, 'grazie_recensione', settings, now, 'check_out')
+        query = {**BASE, 'check_out': {'$gte': day(-2), '$lte': day(-1)}}
+        recent = await db.bookings.find(query, {'_id': 0, 'id': 1}).to_list(500)
+        already = await reviews.reviewed_booking_ids(b['id'] for b in recent)
+        if already:
+            query['id'] = {'$nin': list(already)}
+        done['grazie_recensione'] = await _each(query, 'grazie_recensione', settings, now, 'check_out')
 
     c = _conf(settings, 'whatsapp_da_inviare')
     if _reached(c, local) and settings.get('whatsapp_notice_day') != today.isoformat():

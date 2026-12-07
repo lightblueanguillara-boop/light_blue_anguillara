@@ -46,7 +46,7 @@ INFO = {
     'promemoria_saldo': "Promemoria automatico del saldo, solo per chi ha pagato un acconto",
     'istruzioni_arrivo': "Automatico, qualche giorno prima dell'arrivo",
     'promemoria_checkout': 'Automatico, la sera prima della partenza',
-    'grazie_recensione': 'Automatico, il giorno dopo la partenza',
+    'grazie_recensione': "Automatico, il giorno dopo la partenza (porta alla pagina delle recensioni del sito). Puoi mandarlo anche quando vuoi da «Recensioni»",
     'contatto_ricevuto': 'Quando qualcuno scrive dal modulo contatti del sito',
     'gestore_nuova_richiesta': 'A te, quando arriva una nuova richiesta',
     'gestore_nuovo_messaggio': 'A te, quando qualcuno scrive dal sito',

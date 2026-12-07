@@ -114,7 +114,7 @@ def client(app_client, mongo, fake_stripe, sent_emails):
     ratelimit.reset_all()
     for col in ('bookings', 'payment_transactions', 'contact_messages', 'subscribers',
                 'unsubscribed', 'marketing_logs', 'gallery', 'price_overrides',
-                'push_subscriptions', 'push_outbox', 'email_outbox', 'whatsapp_queue', 'short_links'):
+                'push_subscriptions', 'push_outbox', 'email_outbox', 'whatsapp_queue', 'short_links', 'reviews'):
         mongo[col].delete_many({})
     # testi dei messaggi di nuovo quelli originali e tutti attivi
     mongo.message_templates.update_many({}, [{'$set': {'body': '$original_body', 'subject': '$original_subject',

@@ -29,7 +29,7 @@ MESI = ['gennaio', 'febbraio', 'marzo', 'aprile', 'maggio', 'giugno', 'luglio', 
 GROUP_OF = {
     'new_request': 'A', 'request_expiring': 'A', 'request_expired': 'A', 'booking_confirmed': 'A', 'payment_expired': 'A',
     'external_new': 'B', 'external_removed': 'B', 'ical_failing': 'B',
-    'new_message': 'C',
+    'new_message': 'C', 'new_review': 'C',
     'arrival_tomorrow': 'D', 'departure_today': 'D', 'whatsapp_pending': 'D',
     'payment_orphan': 'E', 'email_failed': 'E', 'new_login': 'E', 'payment_on_closed': 'E',
 }
@@ -157,6 +157,12 @@ def build(kind: str, ctx: dict) -> dict:
         return dict(title=f"Nuovo messaggio da {(m.get('name') or 'un visitatore').strip()}",
                     body=text[:140] + ('...' if len(text) > 140 else ''),
                     discreet='Hai un nuovo messaggio dal sito.', url=f"/admin/inbox?open={quote(str(m['id']))}")
+    if kind == 'new_review':
+        r = ctx['review']
+        text = ' '.join((r.get('text') or '').split())
+        return dict(title=f"Nuova recensione da {r.get('display_name') or 'un ospite'}: {int(r.get('rating') or 0)} su 5",
+                    body=text[:140] + ('...' if len(text) > 140 else ''),
+                    discreet='È arrivata una nuova recensione da approvare.', url='/admin/reviews')
     if kind == 'arrival_tomorrow':
         extra = ''
         note = ' '.join((b.get('notes') or '').split())
@@ -287,7 +293,7 @@ async def notify(kind: str, **ctx) -> None:
             'title': n['title'],
             'body': n['body'] if detailed else n['discreet'],
             'url': n['url'],
-            'tag': f"{kind}:{ctx.get('tag') or (ctx.get('booking') or {}).get('id') or (ctx.get('message') or {}).get('id') or uuid.uuid4().hex[:8]}",
+            'tag': f"{kind}:{ctx.get('tag') or (ctx.get('booking') or {}).get('id') or (ctx.get('message') or {}).get('id') or (ctx.get('review') or {}).get('id') or uuid.uuid4().hex[:8]}",
             'icon': f'{PUBLIC_API_URL}/api/brand/logo-192.png?v={v}',
             'kind': kind,
         }

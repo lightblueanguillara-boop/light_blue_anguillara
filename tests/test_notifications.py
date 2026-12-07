@@ -313,7 +313,8 @@ def test_all_texts_plain():
          'request_expires_at': datetime.now(timezone.utc).isoformat()}
     ctxs = {'ical_failing': {'source': 'airbnb'}, 'new_message': {'message': {'id': 'm', 'name': 'Elena', 'message': 'Ciao'}},
             'payment_orphan': {'amount': 360}, 'email_failed': {'to': 'a@b.it', 'subject': 'Conferma'},
-            'new_login': {'at': datetime.now(timezone.utc).isoformat(), 'device': 'iPhone, Safari'}, 'departure_today': {'booking': b, 'next': None}}
+            'new_login': {'at': datetime.now(timezone.utc).isoformat(), 'device': 'iPhone, Safari'}, 'departure_today': {'booking': b, 'next': None},
+            'new_review': {'review': {'id': 'r', 'display_name': 'Sara C.', 'rating': 5, 'text': 'Casa bellissima'}}}
     for kind in notifications.GROUP_OF:
         n = notifications.build(kind, ctxs.get(kind, {'booking': b}))
         for field in ('title', 'body', 'discreet'):

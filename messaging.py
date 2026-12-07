@@ -14,6 +14,7 @@ from urllib.parse import quote
 from zoneinfo import ZoneInfo
 
 import message_templates as T
+import reviews
 import short_links
 import whatsapp_queue
 from calendar_event import build_ics, google_calendar_link
@@ -177,7 +178,6 @@ def common_vars(settings: dict) -> dict:
         'come_arrivare': settings.get('arrival_directions') or '', 'parcheggio': settings.get('parking_info') or '',
         'istruzioni_ingresso': settings.get('entry_instructions') or '', 'wifi': settings.get('wifi_info') or '',
         'istruzioni_checkout': settings.get('checkout_instructions') or '',
-        'link_recensione': settings.get('review_url') or '',
         'ore_risposta': str(settings.get('request_hold_hours', 24)),
     }
 
@@ -201,6 +201,8 @@ def booking_vars(b: dict, settings: dict, extra: dict = None) -> dict:
         'link_pagamento': b.get('payment_url') or '',
         'motivo': (b.get('rejection_reason') or '').strip(),
         'link_pannello': f"{FRONTEND_URL}/admin/bookings?open={quote(str(b.get('id', '')))}",
+        # pagina del sito per lasciare la recensione (link personale, vale solo per questa prenotazione)
+        'link_recensione': reviews.link_for(b.get('id')),
     }
     return v | (extra or {})
 

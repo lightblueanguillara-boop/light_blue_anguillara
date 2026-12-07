@@ -26,6 +26,7 @@ from routers.payments import router as payments_router, cleanup_expired_bookings
 from routers.booking_requests import router as requests_router, expire_requests  # noqa: E402
 from routers.brand import router as brand_router  # noqa: E402
 from routers.resend_webhook import router as resend_webhook_router  # noqa: E402
+from routers.reviews import router as reviews_router  # noqa: E402
 from notifications import run_scheduled  # noqa: E402
 from backup import run_scheduled_backup  # noqa: E402
 import guest_reminders  # noqa: E402
@@ -62,6 +63,7 @@ api_router.include_router(payments_router)
 api_router.include_router(requests_router)
 api_router.include_router(brand_router)
 api_router.include_router(resend_webhook_router)
+api_router.include_router(reviews_router)
 api_router.include_router(admin_router)
 app.include_router(api_router)
 
@@ -118,11 +120,12 @@ async def on_startup():
                 'created_at': datetime.now(timezone.utc).isoformat(),
             })
     await get_settings()  # crea le impostazioni di default se mancano
-    import messaging, short_links, whatsapp_queue   # noqa: E401
+    import messaging, reviews, short_links, whatsapp_queue   # noqa: E401
     try:
         await messaging.ensure_indexes()
         await short_links.ensure_indexes()
         await whatsapp_queue.ensure_indexes()
+        await reviews.ensure_indexes()
         await messaging.seed()      # crea i modelli dei messaggi mancanti, non tocca quelli modificati
     except Exception:
         logger.exception('Preparazione dei messaggi non riuscita')
