@@ -15,6 +15,7 @@ import messaging
 import whatsapp_queue
 from models import BookingUpdate, RefundRequest, _validate_iso_date
 from pricing import BLOCKING_STATUSES, compute_refund_amount
+import money
 
 router = APIRouter()
 stripe.api_key = STRIPE_API_KEY
@@ -180,8 +181,8 @@ async def delete_booking(booking_id: str, admin=Depends(get_current_admin)):
                                  '"Cancella e rimborsa" dalla scheda della prenotazione.')
     if b.get('status') in ('pending', 'awaiting_payment'):
         # chiude la pagina di pagamento Stripe ancora aperta, così l'ospite non può più pagare
-        from routers.payments import _expire_session
-        tx = await db.payment_transactions.find_one({'booking_id': b['id']}, {'_id': 0})
+        from routers.payments import _expire_session, latest_tx
+        tx = await latest_tx(b['id'])
         if tx and await _expire_session(tx['session_id']) in ('complete', 'unknown'):
             raise HTTPException(409, 'Il pagamento risulta completato o in verifica: ricarica la pagina e riprova tra poco.')
 
@@ -319,6 +320,28 @@ async def cancel_and_refund(booking_id: str, payload: RefundRequest, admin=Depen
     sent = await messaging.invia('prenotazione_cancellata', b, {'nota_rimborso': note})
     return {'ok': True, 'refund_amount': refund_amount, 'email_sent': bool(sent['email']),
             'whatsapp_id': sent['whatsapp_id']}
+
+@router.get("/admin/payments")
+async def list_payments(admin=Depends(get_current_admin)):
+    """Pagina Pagamenti: ogni prenotazione con soldi incassati (online o a mano), rimborsi e netto."""
+    rows = []
+    for b in await db.bookings.find({}, {'_id': 0}).to_list(10000):
+        got = money.received(b)
+        if got <= 0:
+            continue
+        rows.append({
+            'id': b['id'], 'guest_name': b.get('guest_name'), 'check_in': b.get('check_in'),
+            'check_out': b.get('check_out'), 'status': b.get('status'), 'source': b.get('source'),
+            'payment_status': b.get('payment_status'), 'online': bool(b.get('payment_intent_id')),
+            'payment_intent_id': b.get('payment_intent_id'),
+            # data dell'incasso: esatta dai pagamenti nuovi; per i vecchi la più vicina che abbiamo
+            'paid_at': b.get('paid_at') or b.get('decided_at') or b.get('created_at'),
+            'received': got, 'refunded': money.refunded(b), 'net': money.net(b),
+            'refund_at': b.get('refund_at'), 'dispute': (b.get('dispute') or {}).get('status_label'),
+        })
+    rows.sort(key=lambda r: r.get('paid_at') or '', reverse=True)
+    return rows
+
 
 @router.post("/admin/bookings/{booking_id}/balance-reminder")
 async def balance_reminder(booking_id: str, admin=Depends(get_current_admin)):

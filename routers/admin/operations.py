@@ -12,6 +12,7 @@ from fastapi import APIRouter, Depends, HTTPException, UploadFile, File, Form
 from auth import get_current_admin
 from db import db, get_settings
 from ical_service import ical_sync_run
+import money
 from models import SettingsUpdate, GalleryImage, GalleryImageUpdate
 
 router = APIRouter()
@@ -57,7 +58,8 @@ def _month_of(b):
 @router.get("/admin/analytics")
 async def analytics(admin=Depends(get_current_admin)):
     """Statistiche degli ultimi 12 mesi (per mese di arrivo) e confronto con gli stessi mesi dell'anno prima.
-    Guadagni: prenotazioni confermate e saldate. Notti: confermate e saldate + Airbnb/Booking."""
+    Guadagni: quanto è stato incassato davvero meno i rimborsi (anche acconti e cancellazioni non rimborsate).
+    Notti: confermate e saldate + Airbnb/Booking."""
     bookings = await db.bookings.find({}, {'_id': 0}).to_list(10000)
     today = datetime.now(timezone.utc).date()
 
@@ -68,13 +70,10 @@ async def analytics(admin=Depends(get_current_admin)):
         keys = _month_keys(today, back=back)
         rows = {k: {'year': k[0], 'month': k[1], 'label': f'{k[1]:02d}/{k[0]}', 'nights': 0, 'revenue': 0.0}
                 for k in keys}
-        for b in paid:
+        for b in bookings:
             k = _month_of(b)
             if k in rows:
-                try:
-                    rows[k]['revenue'] = round(rows[k]['revenue'] + float(b.get('total_price') or 0), 2)
-                except (TypeError, ValueError):
-                    logging.error(f"Importo non valido nella prenotazione {b.get('id')}")
+                rows[k]['revenue'] = round(rows[k]['revenue'] + money.net(b), 2)
         for b in paid + external:
             k = _month_of(b)
             if k in rows:

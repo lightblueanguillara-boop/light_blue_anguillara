@@ -69,7 +69,8 @@ async def _mark_paid(session_id: str, payment_intent: Optional[str]):
 
     choice = (tx.get('metadata') or {}).get('payment_choice', 'deposit')
     payment = {'payment_status': 'fully_paid' if choice == 'full' else 'deposit_paid',
-               'amount_paid': tx.get('amount')}   # quanto è passato davvero da Stripe
+               'amount_paid': tx.get('amount'),   # quanto è passato davvero da Stripe
+               'paid_at': datetime.now(timezone.utc).isoformat()}
     if payment_intent:
         payment['payment_intent_id'] = payment_intent
     settings = await get_settings()
@@ -163,9 +164,14 @@ async def _expire_session(session_id: str) -> str:
             return 'unknown'
 
 
+async def latest_tx(booking_id: str) -> Optional[dict]:
+    """L'ultima pagina di pagamento creata per la prenotazione (dopo «nuovo link» ce n'è più d'una)."""
+    return await db.payment_transactions.find_one({'booking_id': booking_id}, {'_id': 0}, sort=[('created_at', -1)])
+
+
 async def _release_pending_booking(booking_id: str) -> bool:
     """Elimina una prenotazione dal sito non pagata, dopo aver chiuso la sessione Stripe."""
-    tx = await db.payment_transactions.find_one({'booking_id': booking_id}, {'_id': 0})
+    tx = await latest_tx(booking_id)
     if tx:
         status = await _expire_session(tx['session_id'])
         if status in ('complete', 'unknown'):
@@ -511,7 +517,9 @@ async def stripe_webhook(request: Request):
                 await _mark_paid(_obj_get(data, 'id'), _obj_get(data, 'payment_intent'))
         elif etype == 'checkout.session.expired':
             tx = await db.payment_transactions.find_one({'session_id': _obj_get(data, 'id')}, {'_id': 0})
-            if tx:
+            # solo se è l'ultimo link: un link vecchio, sostituito da uno nuovo, non deve chiudere la prenotazione
+            current = await latest_tx(tx['booking_id']) if tx else None
+            if tx and current and current['session_id'] == tx['session_id']:
                 from routers.booking_requests import expire_awaiting_payment
                 await expire_awaiting_payment(tx['booking_id'])
                 await db.bookings.delete_one({

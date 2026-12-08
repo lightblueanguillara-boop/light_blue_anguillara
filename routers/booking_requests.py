@@ -109,13 +109,18 @@ async def _get_booking(booking_id: str) -> dict:
 
 @router.post("/admin/bookings/{booking_id}/approve")
 async def approve_request(booking_id: str, admin=Depends(get_current_admin)):
-    from routers.payments import create_checkout_session  # import locale: evita import circolare
-
     b = await _get_booking(booking_id)
     if b.get('status') != 'request':
         raise HTTPException(409, 'Questa richiesta non è più in attesa di risposta')
     if not await dates_available(b['check_in'], b['check_out'], exclude_id=b['id']):
         raise HTTPException(409, 'Le date non sono più disponibili (sovrapposizione con un\'altra prenotazione)')
+
+    return await _send_payment_link(b, from_status='request')
+
+
+async def _send_payment_link(b: dict, from_status: str) -> dict:
+    """Crea la pagina di pagamento Stripe, mette la prenotazione «in attesa di pagamento» e manda il link all'ospite."""
+    from routers.payments import create_checkout_session  # import locale: evita import circolare
 
     settings = await get_settings()
     hours = max(1, min(24, int(settings.get('payment_link_hours', 24))))
@@ -124,7 +129,7 @@ async def approve_request(booking_id: str, admin=Depends(get_current_admin)):
         session = await create_checkout_session(
             b, float(b['total_price']), 'full', FRONTEND_URL, int(due.timestamp()), settings)
     except Exception:
-        logging.exception('Stripe session create failed (approve)')
+        logging.exception('Stripe session create failed (payment link)')
         raise HTTPException(502, 'Impossibile creare il link di pagamento Stripe. Riprova tra poco.')
 
     update = {
@@ -133,21 +138,42 @@ async def approve_request(booking_id: str, admin=Depends(get_current_admin)):
         'payment_url': session.url,
         'decided_at': _now().isoformat(),
     }
-    await db.bookings.update_one({'id': b['id'], 'status': 'request'}, {'$set': update})
+    await db.bookings.update_one({'id': b['id'], 'status': from_status}, {'$set': update})
     b.update(update)
     sent = await messaging.invia('richiesta_accettata', b, settings=settings)
     return {'ok': True, 'booking': b, 'email_sent': sent['email'], 'whatsapp_id': sent['whatsapp_id']}
 
 
+@router.post("/admin/bookings/{booking_id}/new-payment-link")
+async def new_payment_link(booking_id: str, admin=Depends(get_current_admin)):
+    """Richiesta accettata ma non pagata (link scaduto o perso): nuovo link, con nuova scadenza."""
+    from routers.payments import _expire_session, latest_tx
+
+    b = await _get_booking(booking_id)
+    if b.get('status') not in ('awaiting_payment', 'expired') or not b.get('payment_url') \
+            or b.get('payment_status') != 'unpaid':
+        raise HTTPException(409, 'Un nuovo link si può inviare solo a una richiesta accettata e non ancora pagata')
+    if b.get('status') == 'awaiting_payment':
+        # il vecchio link va chiuso, così l'ospite non può pagare due volte
+        tx = await latest_tx(b['id'])
+        if tx and await _expire_session(tx['session_id']) in ('complete', 'unknown'):
+            raise HTTPException(409, 'Il pagamento risulta completato o in verifica: ricarica la pagina e riprova tra poco.')
+    if not await dates_available(b['check_in'], b['check_out'], exclude_id=b['id']):
+        raise HTTPException(409, "Le date non sono più disponibili (sovrapposizione con un'altra prenotazione)")
+    # un WhatsApp ancora da inviare con il vecchio link non serve più
+    await whatsapp_queue.cancel_for_booking(b['id'], keys=['richiesta_accettata'])
+    return await _send_payment_link(b, from_status=b['status'])
+
+
 @router.post("/admin/bookings/{booking_id}/reject")
 async def reject_request(booking_id: str, payload: RejectRequest, admin=Depends(get_current_admin)):
-    from routers.payments import _expire_session
+    from routers.payments import _expire_session, latest_tx
 
     b = await _get_booking(booking_id)
     if b.get('status') not in ('request', 'awaiting_payment'):
         raise HTTPException(409, 'Questa richiesta non può più essere rifiutata')
     if b.get('status') == 'awaiting_payment':
-        tx = await db.payment_transactions.find_one({'booking_id': b['id']}, {'_id': 0})
+        tx = await latest_tx(b['id'])
         if tx and await _expire_session(tx['session_id']) in ('complete', 'unknown'):
             raise HTTPException(409, 'Il pagamento risulta completato o in verifica: ricarica la pagina; se è stato pagato, usa "Cancella e rimborsa" dalla scheda della prenotazione')
 
@@ -184,7 +210,7 @@ async def expire_awaiting_payment(booking_id: str):
 
 async def expire_requests():
     """Chiamata periodicamente: chiude richieste senza risposta e link di pagamento scaduti."""
-    from routers.payments import _expire_session
+    from routers.payments import _expire_session, latest_tx
 
     now_iso = _now().isoformat()
     settings = None
@@ -205,7 +231,7 @@ async def expire_requests():
     # 2) richieste accettate ma non pagate entro la scadenza
     for b in await db.bookings.find(
             {'status': 'awaiting_payment', 'payment_due_at': {'$lt': now_iso}}, {'_id': 0}).to_list(200):
-        tx = await db.payment_transactions.find_one({'booking_id': b['id']}, {'_id': 0})
+        tx = await latest_tx(b['id'])
         if tx and await _expire_session(tx['session_id']) in ('complete', 'unknown'):
             continue  # pagata all'ultimo momento (già confermata) o Stripe non raggiungibile: riprova dopo
         await expire_awaiting_payment(b['id'])
