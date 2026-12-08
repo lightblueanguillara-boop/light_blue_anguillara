@@ -108,8 +108,8 @@ def test_delete_paid_online_booking_is_blocked(client, auth, mongo, monkeypatch,
 def test_refund_preview(client, auth, mongo, monkeypatch, instant, fake_stripe):
     b = _paid_booking(client, monkeypatch, mongo)              # 3 notti x 120 = 360, pagato tutto, >10 giorni
     p = client.get(f"/api/admin/bookings/{b['id']}/refund-preview", headers=auth).json()
-    assert p == {'paid': 360.0, 'suggested': 360.0, 'reason': p['reason'], 'online': True,
-                 'already_refunded': False, 'email': True}
+    assert p == {'paid': 360.0, 'refunded_before': 0.0, 'max': 360.0, 'suggested': 360.0, 'reason': p['reason'],
+                 'online': True, 'already_refunded': False, 'email': True}
 
 
 def test_cancel_refund_full_flow(client, auth, mongo, monkeypatch, instant, fake_stripe, refunds, sent_emails):

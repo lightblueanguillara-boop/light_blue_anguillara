@@ -214,6 +214,11 @@ async def _stripe_payment_intent(b: dict):
     return (tx or {}).get('payment_intent_id') or b.get('payment_intent_id')
 
 
+def _refunded_before(b: dict) -> float:
+    """Rimborsi già fatti fuori dal pannello, dalla Dashboard di Stripe (registrati dal webhook)."""
+    return round(float(b.get('refund_amount') or 0), 2) if b.get('refund_source') == 'stripe' else 0.0
+
+
 def _paid_amount(b: dict) -> float:
     if b.get('payment_status') == 'deposit_paid':
         return float(b.get('deposit_amount') or 0)
@@ -229,9 +234,14 @@ async def refund_preview(booking_id: str, admin=Depends(get_current_admin)):
     if not b:
         raise HTTPException(404, 'Prenotazione non trovata')
     policy = compute_refund_amount(b)
+    paid = round(_paid_amount(b), 2)
+    before = _refunded_before(b)
+    remaining = round(max(0.0, paid - before), 2)
     return {
-        'paid': round(_paid_amount(b), 2),
-        'suggested': policy['refund'],
+        'paid': paid,
+        'refunded_before': before,     # già rimborsato (es. dalla Dashboard di Stripe)
+        'max': remaining,              # quanto si può ancora rimborsare
+        'suggested': min(policy['refund'], remaining),
         'reason': policy['reason'],
         'online': bool(await _stripe_payment_intent(b)),
         'already_refunded': b.get('payment_status') == 'refunded',
@@ -245,12 +255,15 @@ async def cancel_and_refund(booking_id: str, payload: RefundRequest, admin=Depen
     b = await db.bookings.find_one({'id': decoded_id}, {'_id': 0})
     if not b:
         raise HTTPException(404, 'Prenotazione non trovata')
-    if b.get('payment_status') == 'refunded' or b.get('refund_at'):
+    if b.get('payment_status') == 'refunded' or (b.get('refund_at') and b.get('refund_source') != 'stripe'):
         raise HTTPException(409, 'Questa prenotazione è già stata rimborsata')
     paid = round(_paid_amount(b), 2)   # 0 se non pagata: si può solo cancellare, senza rimborso
-    refund_amount = round(float(payload.amount), 2) if payload.amount is not None else compute_refund_amount(b)['refund']
-    if refund_amount < 0 or refund_amount > paid:
-        raise HTTPException(400, f'Importo non valido: puoi rimborsare da 0 a {paid:.2f} €')
+    before = _refunded_before(b)       # rimborsi già fatti dalla Dashboard di Stripe
+    remaining = round(max(0.0, paid - before), 2)
+    refund_amount = round(float(payload.amount), 2) if payload.amount is not None else \
+        min(compute_refund_amount(b)['refund'], remaining)
+    if refund_amount < 0 or refund_amount > remaining:
+        raise HTTPException(400, f'Importo non valido: puoi rimborsare da 0 a {remaining:.2f} €')
 
     refund_id = None
     if refund_amount > 0:
@@ -263,17 +276,25 @@ async def cancel_and_refund(booking_id: str, payload: RefundRequest, admin=Depen
                                             {'$set': {'refund_lock': datetime.now(timezone.utc).isoformat()}})
         if lock.modified_count == 0:
             raise HTTPException(409, 'Rimborso già in corso')
+        # Stessa chiave = Stripe non esegue due volte lo stesso rimborso (es. se la risposta si perde per strada).
+        # Dopo un rifiuto netto di Stripe serve una chiave nuova, altrimenti riprovando si riceve lo stesso errore.
+        attempt = int(b.get('refund_attempt') or 0)
+        key = f'refund-{decoded_id}' + (f'-{attempt}' if attempt else '')
         try:
             refund = await asyncio.to_thread(
                 stripe.Refund.create,
                 payment_intent=pi,
                 amount=int(round(refund_amount * 100)),
                 reason='requested_by_customer',
-                idempotency_key=f'refund-{decoded_id}',
+                idempotency_key=key,
             )
             refund_id = getattr(refund, 'id', None)
         except Exception as e:
-            await db.bookings.update_one({'id': decoded_id}, {'$unset': {'refund_lock': ''}})
+            # rifiuto netto di Stripe (dati, carta, saldo...) = sì; rete assente o guasto di Stripe (5xx) = no
+            definitive = isinstance(e, stripe.error.StripeError) and \
+                not isinstance(e, stripe.error.APIConnectionError) and (getattr(e, 'http_status', None) or 0) < 500
+            await db.bookings.update_one({'id': decoded_id}, {'$unset': {'refund_lock': ''},
+                                                              **({'$inc': {'refund_attempt': 1}} if definitive else {})})
             logging.exception('Stripe refund failed')
             msg = getattr(e, 'user_message', None) or 'Stripe non ha accettato il rimborso'
             raise HTTPException(502, f'Rimborso non riuscito: {msg}')
@@ -284,16 +305,17 @@ async def cancel_and_refund(booking_id: str, payload: RefundRequest, admin=Depen
         {'$set': {
             'status': 'cancelled',
             'cancelled_at': b.get('cancelled_at') or now,
-            'payment_status': 'refunded' if refund_amount > 0 else b.get('payment_status'),
-            'refund_amount': refund_amount,
-            'refund_id': refund_id,
+            'payment_status': 'refunded' if refund_amount + before > 0 else b.get('payment_status'),
+            'refund_amount': round(refund_amount + before, 2),
+            'refund_id': refund_id or b.get('refund_id'),
             'refund_at': now,
+            'refund_source': 'pannello',
             'refund_reason': (payload.reason or '').strip()[:500] or None,
-        }},
+        }, '$unset': {'refund_lock': ''}},
     )
 
     await whatsapp_queue.cancel_for_booking(decoded_id)
-    note = messaging.refund_note(paid, refund_amount if paid > 0 else None)
+    note = messaging.refund_note(paid, round(refund_amount + before, 2) if paid > 0 else None)
     sent = await messaging.invia('prenotazione_cancellata', b, {'nota_rimborso': note})
     return {'ok': True, 'refund_amount': refund_amount, 'email_sent': bool(sent['email']),
             'whatsapp_id': sent['whatsapp_id']}

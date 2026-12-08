@@ -68,7 +68,8 @@ async def _mark_paid(session_id: str, payment_intent: Optional[str]):
         return  # già gestito
 
     choice = (tx.get('metadata') or {}).get('payment_choice', 'deposit')
-    payment = {'payment_status': 'fully_paid' if choice == 'full' else 'deposit_paid'}
+    payment = {'payment_status': 'fully_paid' if choice == 'full' else 'deposit_paid',
+               'amount_paid': tx.get('amount')}   # quanto è passato davvero da Stripe
     if payment_intent:
         payment['payment_intent_id'] = payment_intent
     settings = await get_settings()
@@ -180,6 +181,120 @@ async def _release_pending_booking(booking_id: str) -> bool:
     return res.deleted_count > 0
 
 
+# --- RIMBORSI E CONTESTAZIONI (notizie da Stripe) -------------------------------
+
+DISPUTE_REASONS = {
+    'fraudulent': "il titolare della carta dice di non aver fatto lui il pagamento",
+    'unrecognized': "il titolare della carta non riconosce l'addebito",
+    'duplicate': "l'ospite dice di aver pagato due volte",
+    'product_not_received': "l'ospite dice di non aver ricevuto il servizio",
+    'product_unacceptable': "l'ospite dice che il servizio non era come descritto",
+    'credit_not_processed': "l'ospite dice di non aver ricevuto un rimborso promesso",
+    'subscription_canceled': "l'ospite dice di aver annullato",
+}
+DISPUTE_STATUS = {
+    'warning_needs_response': 'da gestire', 'needs_response': 'da gestire',
+    'warning_under_review': 'in esame', 'under_review': 'in esame',
+    'won': 'vinta', 'lost': 'persa', 'warning_closed': 'chiusa',
+}
+
+
+async def _booking_by_payment_intent(pi: Optional[str]) -> Optional[dict]:
+    if not pi:
+        return None
+    b = await db.bookings.find_one({'payment_intent_id': pi}, {'_id': 0})
+    if b:
+        return b
+    tx = await db.payment_transactions.find_one({'payment_intent_id': pi}, {'_id': 0})
+    if tx:
+        return await db.bookings.find_one({'id': tx['booking_id']}, {'_id': 0})
+    return None
+
+
+def _alert_owner(subject: str, body_html: str, key: str) -> None:
+    """Email urgente al proprietario, in sottofondo."""
+    async def _send():
+        await send_email_async(ADMIN_NOTIFY_EMAIL, subject, await messaging.owner_alert_html(subject, body_html), key=key)
+    if ADMIN_NOTIFY_EMAIL:
+        asyncio.create_task(_send())
+
+
+async def _sync_refund(charge) -> None:
+    """Rimborso registrato da Stripe (anche fatto dalla Dashboard di Stripe): lo riporta nel pannello."""
+    b = await _booking_by_payment_intent(_obj_get(charge, 'payment_intent'))
+    if not b:
+        logging.warning(f"Rimborso Stripe per un pagamento senza prenotazione ({_obj_get(charge, 'payment_intent')})")
+        return
+    if b.get('refund_lock'):
+        return  # rimborso dal pannello in corso: lo registra il pannello stesso
+    refunded = round((_obj_get(charge, 'amount_refunded') or 0) / 100.0, 2)
+    if refunded <= round(float(b.get('refund_amount') or 0), 2):
+        return  # già noto (es. fatto dal pannello)
+    full = bool(_obj_get(charge, 'refunded'))
+    update = {'refund_amount': refunded, 'refund_at': datetime.now(timezone.utc).isoformat(),
+              'refund_source': 'stripe'}
+    if full:
+        update['payment_status'] = 'refunded'
+    await db.bookings.update_one({'id': b['id']}, {'$set': update})
+    logging.info(f"Rimborso da Stripe registrato: {b['id']} {refunded} EUR (totale: {full})")
+    await notify('refund_external', booking=b, amount=refunded, full=full)
+    name = html.escape(b.get('guest_name') or "l'ospite")
+    _alert_owner('[Light Blue] Rimborso fatto da Stripe', (
+        f"<p>Su Stripe risulta un rimborso di <b>{refunded:.2f} €</b> a {name} "
+        f"(soggiorno dal {b.get('check_in')} al {b.get('check_out')}). L'ho segnato nel pannello.</p>"
+        "<p>La prenotazione <b>non</b> è stata cancellata e l'ospite non ha ricevuto messaggi dal sito: "
+        "se il soggiorno è annullato, cancellala dal pannello.</p>"), key='gestore:rimborso_stripe')
+
+
+async def _refund_failed(refund) -> None:
+    """Stripe non è riuscito a restituire i soldi (raro: es. carta chiusa)."""
+    b = await _booking_by_payment_intent(_obj_get(refund, 'payment_intent'))
+    amount = round((_obj_get(refund, 'amount') or 0) / 100.0, 2)
+    if b:
+        await db.bookings.update_one({'id': b['id']}, {'$set': {
+            'refund_failed_at': datetime.now(timezone.utc).isoformat(), 'refund_failed_amount': amount}})
+    logging.critical(f"Rimborso fallito: {amount} EUR, prenotazione {(b or {}).get('id')}")
+    await notify('refund_failed', booking=b, amount=amount, tag=_obj_get(refund, 'id'))
+    who = html.escape((b or {}).get('guest_name') or "l'ospite")
+    _alert_owner('[Light Blue] ATTENZIONE: rimborso non riuscito', (
+        f"<p>Stripe non è riuscito a restituire <b>{amount:.2f} €</b> a {who} "
+        f"(motivo: {html.escape(str(_obj_get(refund, 'failure_reason') or 'non indicato'))}).</p>"
+        "<p>I soldi sono tornati sul tuo saldo Stripe: contatta l'ospite e rimborsalo in un altro modo "
+        "(per esempio con un bonifico).</p>"), key='gestore:rimborso_fallito')
+
+
+async def _sync_dispute(dispute, created: bool) -> None:
+    """Contestazione (chargeback): l'ospite ha chiesto alla banca di annullare il pagamento."""
+    b = await _booking_by_payment_intent(_obj_get(dispute, 'payment_intent'))
+    status = _obj_get(dispute, 'status') or ''
+    amount = round((_obj_get(dispute, 'amount') or 0) / 100.0, 2)
+    reason = DISPUTE_REASONS.get(_obj_get(dispute, 'reason') or '', 'motivo generico')
+    due_ts = _obj_get(_obj_get(dispute, 'evidence_details'), 'due_by')
+    due = datetime.fromtimestamp(due_ts, timezone.utc).isoformat() if due_ts else None
+    if b:
+        await db.bookings.update_one({'id': b['id']}, {'$set': {'dispute': {
+            'id': _obj_get(dispute, 'id'), 'status': status, 'status_label': DISPUTE_STATUS.get(status, status),
+            'amount': amount, 'reason': reason, 'due_by': due,
+            'updated_at': datetime.now(timezone.utc).isoformat()}}})
+    if created:
+        logging.critical(f"Contestazione Stripe: {amount} EUR, prenotazione {(b or {}).get('id')}")
+        await notify('payment_dispute', booking=b, amount=amount, tag=_obj_get(dispute, 'id'))
+        who = html.escape((b or {}).get('guest_name') or 'un ospite')
+        when = ''
+        if due_ts:
+            d = datetime.fromtimestamp(due_ts, timezone.utc)
+            when = f" entro il <b>{d.day:02d}/{d.month:02d}/{d.year}</b>"
+        _alert_owner('[Light Blue] ATTENZIONE: pagamento contestato', (
+            f"<p>{who} ha contestato con la sua banca un pagamento di <b>{amount:.2f} €</b> "
+            f"({html.escape(reason)}).</p>"
+            "<p>Stripe ha trattenuto l'importo. Per provare a riaverlo devi rispondere su Stripe"
+            f"{when}: apri la Dashboard di Stripe → Pagamenti → Contestazioni e allega le prove "
+            "(email di conferma, condizioni accettate, messaggi con l'ospite).</p>"), key='gestore:contestazione')
+    elif status in ('won', 'lost'):
+        await notify('payment_dispute_closed', booking=b, amount=amount, won=status == 'won',
+                     tag=_obj_get(dispute, 'id'))
+
+
 # --- CLEANUP ------------------------------------------------------------------
 
 async def cleanup_expired_bookings():
@@ -223,6 +338,12 @@ async def create_checkout_session(booking: dict, amount: float, payment_choice: 
         success_url=f"{return_base}/payment/success?session_id={{CHECKOUT_SESSION_ID}}",
         cancel_url=f"{return_base}/payment/cancel?session_id={{CHECKOUT_SESSION_ID}}",
         metadata={'booking_id': booking['id'], 'payment_choice': payment_choice},
+        # nome e prenotazione visibili anche nella Dashboard di Stripe, sul pagamento
+        payment_intent_data={
+            'description': f"{booking.get('guest_name', '')} · {booking['check_in']} → {booking['check_out']} "
+                           f"· prenotazione {booking['id']}"[:500],
+            'metadata': {'booking_id': booking['id'], 'guest_name': (booking.get('guest_name') or '')[:100]},
+        },
     )
     tx = PaymentTransaction(
         session_id=session.id,
@@ -343,7 +464,8 @@ async def payment_status(session_id: str):
     if not tx:
         raise HTTPException(404, 'Transaction not found')
     if tx.get('payment_status') == 'paid':
-        return {'payment_status': 'paid', 'status': 'complete', 'booking_id': tx.get('booking_id')}
+        return {'payment_status': 'paid', 'status': 'complete', 'booking_id': tx.get('booking_id'),
+                'booking_confirmed': await _booking_confirmed(tx.get('booking_id'))}
 
     try:
         session = await asyncio.to_thread(stripe.checkout.Session.retrieve, session_id)
@@ -355,9 +477,17 @@ async def payment_status(session_id: str):
     status = _obj_get(session, 'status')
     if paid:
         await _mark_paid(session_id, _obj_get(session, 'payment_intent'))
-    else:
-        await db.payment_transactions.update_one({'session_id': session_id}, {'$set': {'status': status}})
-    return {'payment_status': 'paid' if paid else 'unpaid', 'status': status, 'booking_id': tx.get('booking_id')}
+        return {'payment_status': 'paid', 'status': status, 'booking_id': tx.get('booking_id'),
+                'booking_confirmed': await _booking_confirmed(tx.get('booking_id'))}
+    await db.payment_transactions.update_one({'session_id': session_id}, {'$set': {'status': status}})
+    return {'payment_status': 'unpaid', 'status': status, 'booking_id': tx.get('booking_id')}
+
+
+async def _booking_confirmed(booking_id: str) -> bool:
+    """Per la pagina «pagamento riuscito»: la prenotazione è davvero confermata?
+    (No se l'ospite ha pagato quando era già chiusa: in quel caso non va scritto «confermata».)"""
+    b = await db.bookings.find_one({'id': booking_id}, {'_id': 0, 'status': 1, 'paid_while_closed': 1})
+    return bool(b) and b.get('status') == 'confirmed' and not b.get('paid_while_closed')
 
 
 @router.post("/webhook/stripe")
@@ -390,6 +520,12 @@ async def stripe_webhook(request: Request):
                 await db.payment_transactions.update_one(
                     {'session_id': tx['session_id']}, {'$set': {'status': 'expired'}}
                 )
+        elif etype == 'charge.refunded':
+            await _sync_refund(data)
+        elif etype == 'refund.failed':
+            await _refund_failed(data)
+        elif etype in ('charge.dispute.created', 'charge.dispute.updated', 'charge.dispute.closed'):
+            await _sync_dispute(data, created=etype == 'charge.dispute.created')
     except Exception:
         logging.exception('Stripe webhook processing error')
         raise HTTPException(500, 'Errore elaborazione webhook')  # Stripe ritenterà

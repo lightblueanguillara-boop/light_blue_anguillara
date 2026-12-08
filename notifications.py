@@ -8,6 +8,8 @@ Tipi di notifica (decisi con il proprietario):
   D  promemoria            10 arrivo domani (18:00), 11 partenza oggi (8:00)
   E  sicurezza e problemi  12 pagamento da verificare, 13 email non consegnata, 14 nuovo accesso,
                            15 pagamento su prenotazione chiusa (cancellata/rifiutata/scaduta)
+                           17 pagamento contestato (chargeback), 18 contestazione chiusa,
+                           19 rimborso fatto dalla Dashboard di Stripe, 20 rimborso non riuscito
   D (anche)               16 WhatsApp ancora da inviare agli ospiti (la sera)
 Regole: niente emoji o simboli nei testi; ogni notifica apre la pagina/scheda giusta;
 gruppo E sempre attivo; silenzio notturno (le urgenti 12 e 14 arrivano comunque).
@@ -32,8 +34,9 @@ GROUP_OF = {
     'new_message': 'C', 'new_review': 'C',
     'arrival_tomorrow': 'D', 'departure_today': 'D', 'whatsapp_pending': 'D',
     'payment_orphan': 'E', 'email_failed': 'E', 'new_login': 'E', 'payment_on_closed': 'E',
+    'payment_dispute': 'E', 'payment_dispute_closed': 'E', 'refund_external': 'E', 'refund_failed': 'E',
 }
-URGENT = {'payment_orphan', 'new_login', 'payment_on_closed'}   # arrivano anche durante il silenzio notturno
+URGENT = {'payment_orphan', 'new_login', 'payment_on_closed', 'payment_dispute', 'refund_failed'}   # arrivano anche durante il silenzio notturno
 
 # Servizi di notifica ammessi (evita che il server venga usato per chiamare indirizzi arbitrari)
 ALLOWED_PUSH_HOSTS = ('fcm.googleapis.com', 'updates.push.services.mozilla.com', 'push.apple.com',
@@ -197,6 +200,28 @@ def build(kind: str, ctx: dict) -> dict:
                     body=f"{nome(b)} ha pagato {euro(ctx.get('amount'))} per {periodo(b['check_in'], b['check_out'])}, "
                          "ma la prenotazione era chiusa. Non è stata riattivata: verifica e rimborsa.",
                     discreet='Un pagamento richiede una verifica urgente.', url=booking_url(b['id']))
+    if kind in ('payment_dispute', 'payment_dispute_closed', 'refund_external', 'refund_failed'):
+        b = ctx.get('booking')
+        chi = nome(b) if b else 'Un ospite'
+        url = booking_url(b['id']) if b else '/admin/bookings'
+        soldi = euro(ctx.get('amount'))
+        if kind == 'payment_dispute':
+            return dict(title='Pagamento contestato',
+                        body=f"{chi} ha contestato con la banca un pagamento di {soldi}. Rispondi su Stripe entro la "
+                             "scadenza: trovi i dettagli nell'email.",
+                        discreet='Un pagamento è stato contestato: serve una risposta.', url=url)
+        if kind == 'payment_dispute_closed':
+            esito = 'vinta: i soldi restano a te' if ctx.get('won') else "persa: l'importo è stato restituito all'ospite"
+            return dict(title='Contestazione chiusa', body=f"La contestazione di {chi} ({soldi}) è {esito}.",
+                        discreet='Una contestazione di pagamento è stata chiusa.', url=url)
+        if kind == 'refund_external':
+            return dict(title='Rimborso fatto da Stripe',
+                        body=f"Su Stripe risulta un rimborso di {soldi} a {chi}. L'ho segnato nel pannello; la "
+                             "prenotazione non è stata cancellata.",
+                        discreet='È stato registrato un rimborso da Stripe.', url=url)
+        return dict(title='Rimborso non riuscito',
+                    body=f"Stripe non è riuscito a restituire {soldi} a {chi}. Contatta l'ospite e rimborsalo in un altro modo.",
+                    discreet='Un rimborso non è andato a buon fine.', url=url)
     if kind == 'email_failed':
         return dict(title='Email non consegnata',
                     body=f"Non sono riuscito a inviare l'email \"{ctx.get('subject', '')[:60]}\" a {ctx.get('to')}: contatta l'ospite.",
