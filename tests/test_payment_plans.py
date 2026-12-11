@@ -345,3 +345,31 @@ def test_new_reminder_switch_saves(client, auth):
     r = client.put('/api/admin/settings', headers=auth, json={'reminders': {'saldo_richiesto': {'enabled': False, 'time': '09:30'}}})
     assert r.status_code == 200
     assert client.get('/api/admin/settings', headers=auth).json()['reminders']['saldo_richiesto'] == {'enabled': False, 'time': '09:30'}
+
+
+def test_free_cancellation_days_setting(client, auth):
+    """La disdetta gratuita si imposta in Prezzi; ogni prenotazione tiene i giorni in vigore quando è stata fatta."""
+    assert client.get('/api/villa/info').json()['free_cancellation_days'] == 10
+    assert client.put('/api/admin/settings', headers=auth, json={'free_cancellation_days': 0}).status_code == 422
+    assert client.put('/api/admin/settings', headers=auth, json={'free_cancellation_days': 61}).status_code == 422
+    assert client.put('/api/admin/settings', headers=auth, json={'free_cancellation_days': 20}).status_code == 200
+    assert client.get('/api/villa/info').json()['free_cancellation_days'] == 20
+    bid = _request(client)['booking_id']
+    b = next(x for x in client.get('/api/admin/bookings', headers=auth).json() if x['id'] == bid)
+    assert b['free_cancellation_days'] == 20
+    # cambiare l'impostazione dopo non tocca la prenotazione già fatta
+    assert client.put('/api/admin/settings', headers=auth, json={'free_cancellation_days': 5}).status_code == 200
+    b = next(x for x in client.get('/api/admin/bookings', headers=auth).json() if x['id'] == bid)
+    assert b['free_cancellation_days'] == 20
+
+
+def test_refund_uses_booking_cancellation_days():
+    import pricing, messaging
+    from datetime import date, timedelta
+    ci = (date.today() + timedelta(days=15)).isoformat()
+    base = {'check_in': ci, 'is_refundable': True, 'payment_status': 'fully_paid', 'total_price': 300}
+    assert pricing.compute_refund_amount(base)['percent'] == 100                                 # vecchie: 10 giorni
+    assert pricing.compute_refund_amount({**base, 'free_cancellation_days': 20})['percent'] == 0
+    assert pricing.compute_refund_amount({**base, 'free_cancellation_days': 14})['percent'] == 100
+    assert 'almeno 20 giorni' in messaging._policy({**base, 'free_cancellation_days': 20})
+    assert 'almeno 10 giorni' in messaging._policy(base)

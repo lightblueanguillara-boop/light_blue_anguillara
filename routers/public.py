@@ -53,6 +53,7 @@ async def villa_info():
         'deposit_percent': s.get('deposit_percent'),
         'deposit_enabled': bool(s.get('deposit_enabled')),
         'balance_due_days': s.get('balance_due_days', 10),
+        'free_cancellation_days': s.get('free_cancellation_days', 10),
         'pay_at_property_enabled': bool(s.get('pay_at_property_enabled')),
         'non_refundable_discount_percent': s.get('non_refundable_discount_percent', 5.0),
         'logo_version': s.get('logo_version', 'default'),

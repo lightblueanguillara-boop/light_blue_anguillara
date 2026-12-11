@@ -66,6 +66,7 @@ async def create_booking_request(payload: BookingRequestCreate, request: Request
         deposit_amount=round(total * settings.get('deposit_percent', 30.0) / 100.0, 2),
         payment_choice=payload.payment_choice,
         is_refundable=payload.is_refundable,
+        free_cancellation_days=payment_plan.cancel_days(settings),
         status='request',
         payment_status='unpaid',
         source='website',

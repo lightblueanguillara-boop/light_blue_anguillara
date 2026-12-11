@@ -462,6 +462,7 @@ async def create_booking_checkout(payload: BookingCreate, request: Request, back
         deposit_amount=deposit_amount,
         payment_choice=payload.payment_choice,
         is_refundable=payload.is_refundable,
+        free_cancellation_days=payment_plan.cancel_days(settings),
         status='pending',
         payment_status='unpaid',
         source='website',

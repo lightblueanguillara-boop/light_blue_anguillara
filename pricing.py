@@ -160,10 +160,12 @@ async def dates_available(check_in: str, check_out: str, exclude_id: Optional[st
 def compute_refund_amount(booking: dict) -> dict:
     """
     Logica semplificata di rimborso basata su is_refundable:
-    - is_refundable = True:  100% rimborso se cancellato almeno 10 giorni prima del check-in; 0% altrimenti
+    - is_refundable = True:  100% rimborso se cancellato almeno N giorni prima del check-in (N = disdetta gratuita
+      in vigore quando è stata fatta la prenotazione, di base 10); 0% altrimenti
     - is_refundable = False: 0% sempre
     """
     import money
+    import payment_plan
     is_refundable = booking.get('is_refundable', True)
     total_paid = money.received(booking) if booking.get('payment_status') in ('deposit_paid', 'fully_paid') else 0.0
     
@@ -176,7 +178,8 @@ def compute_refund_amount(booking: dict) -> dict:
             'paid': total_paid
         }
     
-    # Se è rimborsabile, applica la regola dei 10 giorni
+    # Se è rimborsabile, applica la regola degli N giorni
+    limit = payment_plan.booking_cancel_days(booking)
     now = datetime.now(timezone.utc)
     try:
         check_in = datetime.strptime(booking['check_in'], '%Y-%m-%d').replace(tzinfo=timezone.utc)
@@ -186,10 +189,10 @@ def compute_refund_amount(booking: dict) -> dict:
     days_to_checkin = (check_in - now).total_seconds() / (3600 * 24)
     
     pct, reason = 0, ''
-    if days_to_checkin >= 10:
-        pct, reason = 100, 'Rimborsabile: >10 giorni dal check-in'
+    if days_to_checkin >= limit:
+        pct, reason = 100, f'Rimborsabile: almeno {limit} giorni dal check-in'
     else:
-        pct, reason = 0, 'Rimborsabile: <10 giorni dal check-in'
+        pct, reason = 0, f'Rimborsabile: meno di {limit} giorni dal check-in'
     
     refund = round(total_paid * pct / 100.0, 2)
     return {'refund': refund, 'percent': pct, 'reason': reason, 'paid': total_paid}

@@ -19,7 +19,25 @@ import money
 from db import FRONTEND_URL
 
 ROME = ZoneInfo('Europe/Rome')
-BALANCE_NOTICE_DAYS = 3      # il link del saldo parte 3 giorni prima della scadenza
+BALANCE_NOTICE_DAYS = 3
+FREE_CANCEL_DAYS = 10   # disdetta gratuita della tariffa rimborsabile, se non impostata
+
+
+def cancel_days(settings: dict) -> int:
+    """Giorni di disdetta gratuita impostati ora in «Prezzi e offerte» (valgono per le prenotazioni nuove)."""
+    try:
+        return max(0, int(settings.get('free_cancellation_days') or FREE_CANCEL_DAYS))
+    except (TypeError, ValueError):
+        return FREE_CANCEL_DAYS
+
+
+def booking_cancel_days(b: dict) -> int:
+    """Giorni di disdetta gratuita di una prenotazione: quelli in vigore quando è stata fatta
+    (le prenotazioni di prima, senza il dato, hanno i 10 giorni di allora)."""
+    try:
+        return int(b['free_cancellation_days']) if b.get('free_cancellation_days') is not None else FREE_CANCEL_DAYS
+    except (TypeError, ValueError):
+        return FREE_CANCEL_DAYS      # il link del saldo parte 3 giorni prima della scadenza
 DEFAULT_DUE_DAYS = 10
 
 

@@ -85,6 +85,7 @@ async def create_manual_booking(payload: dict, admin=Depends(get_current_admin))
             "deposit_amount": deposit_amount,
             "payment_choice": payload.get('payment_choice', 'full'),
             "is_refundable": is_refundable,
+            "free_cancellation_days": payment_plan.cancel_days(settings),
             "status": 'confirmed',
             "payment_status": payload.get('payment_status', 'unpaid'),
             "source": 'manual',

@@ -86,6 +86,7 @@ class Booking(BaseModel):
     rejection_reason: Optional[str] = None
     # Acconto: entro quando va pagato il saldo e link personale (non scade) per pagarlo
     balance_due_days: Optional[int] = None    # giorni prima dell'arrivo (fissati al momento della richiesta)
+    free_cancellation_days: Optional[int] = None   # disdetta gratuita (tariffa rimborsabile) in vigore alla prenotazione
     balance_due_date: Optional[str] = None    # AAAA-MM-GG
     balance_token: Optional[str] = None
     created_at: str = Field(default_factory=lambda: datetime.now(timezone.utc).isoformat())
@@ -257,7 +258,8 @@ class VillaSettings(BaseModel):
     non_refundable_discount_percent: float = 5.0
     # Modi di pagamento in più (in Prezzi e offerte): partono spenti, il proprietario li accende se vuole
     deposit_enabled: bool = False          # acconto online, saldo online entro balance_due_days prima dell'arrivo
-    balance_due_days: int = 10             # = fine della disdetta gratuita della tariffa rimborsabile
+    balance_due_days: int = 10             # consigliato = free_cancellation_days
+    free_cancellation_days: int = 10       # tariffa rimborsabile: rimborso completo fino a N giorni prima dell'arrivo
     pay_at_property_enabled: bool = False  # tutto in struttura all'arrivo (solo prenotazioni su richiesta)
     ical_airbnb_url: str = ''
     ical_booking_url: str = ''
@@ -325,6 +327,7 @@ class SettingsUpdate(BaseModel):
     non_refundable_discount_percent: Optional[float] = Field(default=None, ge=0, le=90)
     deposit_enabled: Optional[bool] = None
     balance_due_days: Optional[int] = Field(default=None, ge=1, le=60)
+    free_cancellation_days: Optional[int] = Field(default=None, ge=1, le=60)
     pay_at_property_enabled: Optional[bool] = None
     ical_airbnb_url: Optional[str] = None
     ical_booking_url: Optional[str] = None

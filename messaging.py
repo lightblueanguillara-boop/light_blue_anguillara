@@ -143,10 +143,14 @@ def _guests(b: dict) -> str:
 def _policy(b: dict) -> str:
     if b.get('is_refundable', True) is False:
         return 'Tariffa non rimborsabile: in caso di cancellazione non è previsto alcun rimborso.'
-    text = ('Tariffa rimborsabile: rimborso completo se disdici almeno 10 giorni prima del check-in, '
-            'nessun rimborso nei 10 giorni precedenti.')
+    n = payment_plan.booking_cancel_days(b)
+    giorni = '1 giorno' if n == 1 else f'{n} giorni'
+    text = (f'Tariffa rimborsabile: rimborso completo se disdici almeno {giorni} prima del check-in, '
+            f'nessun rimborso nei {giorni} precedenti.' if n != 1 else
+            'Tariffa rimborsabile: rimborso completo se disdici almeno 1 giorno prima del check-in, '
+            'nessun rimborso il giorno prima.')
     try:
-        limit = date.fromisoformat(b['check_in']).toordinal() - 10
+        limit = date.fromisoformat(b['check_in']).toordinal() - n
         d = date.fromordinal(limit)
         if d >= date.today():
             text += f' Disdetta gratuita entro il {d.day} {MESI[d.month - 1]}.'
@@ -290,7 +294,8 @@ def sample_vars(key: str, settings: dict) -> dict:
     if key in T.CONTACT_KEYS:
         return contact_vars({'id': 'esempio', 'name': 'Elena Conti',
                              'message': 'Buongiorno, la casa è libera il primo weekend di dicembre?'}, settings)
-    return booking_vars(SAMPLE_BOOKING, settings, {'nota_rimborso': refund_note(360, 200), 'importo_pagato': _eur(252)})
+    sample = {**SAMPLE_BOOKING, 'free_cancellation_days': payment_plan.cancel_days(settings)}
+    return booking_vars(sample, settings, {'nota_rimborso': refund_note(360, 200), 'importo_pagato': _eur(252)})
 
 
 # ------------------------------------------------------------------ email
