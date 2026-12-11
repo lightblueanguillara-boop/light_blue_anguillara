@@ -205,7 +205,8 @@ LIST_FIELDS = {'_id': 0, 'html': 0, 'text': 0}
 # email che parlano di una situazione precisa: si possono rimandare solo se è ancora quella
 STATUS_FOR_KEY = {'richiesta_accettata': 'awaiting_payment', 'prenotazione_confermata': 'confirmed',
                   'prenotazione_modificata': 'confirmed', 'istruzioni_arrivo': 'confirmed',
-                  'promemoria_saldo': 'confirmed'}
+                  'promemoria_saldo': 'confirmed', 'saldo_richiesto': 'confirmed'}
+BALANCE_KEYS = ('saldo_richiesto', 'promemoria_saldo')
 
 
 @router.get("/admin/email/outbox")
@@ -240,6 +241,8 @@ async def _resend_problem(rec: dict):
             return 'La prenotazione è stata modificata dopo questa email: i dati non sono più aggiornati'
         if need == 'awaiting_payment' and (b.get('payment_due_at') or '') < datetime.now(timezone.utc).isoformat():
             return 'Il link di pagamento è scaduto'
+        if rec.get('key') in BALANCE_KEYS and b.get('payment_status') != 'deposit_paid':
+            return 'Il saldo risulta già pagato'
     return None
 
 
@@ -413,6 +416,8 @@ def _suggested_key(b: dict):
         return 'richiesta_rifiutata'
     if status == 'cancelled':
         return 'prenotazione_cancellata'
+    if status == 'confirmed' and b.get('payment_status') == 'deposit_paid' and b.get('balance_token'):
+        return 'saldo_richiesto'
     if status == 'confirmed':
         return 'istruzioni_arrivo' if (b.get('check_in') or '') >= date.today().isoformat() else 'grazie_recensione'
     return None

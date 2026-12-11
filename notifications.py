@@ -9,7 +9,9 @@ Tipi di notifica (decisi con il proprietario):
   E  sicurezza e problemi  12 pagamento da verificare, 13 email non consegnata, 14 nuovo accesso,
                            15 pagamento su prenotazione chiusa (cancellata/rifiutata/scaduta)
                            17 pagamento contestato (chargeback), 18 contestazione chiusa,
-                           19 rimborso fatto dalla Dashboard di Stripe, 20 rimborso non riuscito
+                           19 rimborso fatto dalla Dashboard di Stripe, 20 rimborso non riuscito,
+                           23 saldo pagato su prenotazione non in attesa (cancellata o già saldata)
+  A  (anche)               21 saldo ricevuto, 22 saldo scaduto e non pagato
   D (anche)               16 WhatsApp ancora da inviare agli ospiti (la sera)
 Regole: niente emoji o simboli nei testi; ogni notifica apre la pagina/scheda giusta;
 gruppo E sempre attivo; silenzio notturno (le urgenti 12 e 14 arrivano comunque).
@@ -30,13 +32,15 @@ MESI = ['gennaio', 'febbraio', 'marzo', 'aprile', 'maggio', 'giugno', 'luglio', 
 
 GROUP_OF = {
     'new_request': 'A', 'request_expiring': 'A', 'request_expired': 'A', 'booking_confirmed': 'A', 'payment_expired': 'A',
+    'balance_paid': 'A', 'balance_overdue': 'A',
     'external_new': 'B', 'external_removed': 'B', 'ical_failing': 'B',
     'new_message': 'C', 'new_review': 'C',
     'arrival_tomorrow': 'D', 'departure_today': 'D', 'whatsapp_pending': 'D',
     'payment_orphan': 'E', 'email_failed': 'E', 'new_login': 'E', 'payment_on_closed': 'E',
     'payment_dispute': 'E', 'payment_dispute_closed': 'E', 'refund_external': 'E', 'refund_failed': 'E',
+    'balance_unexpected': 'E',
 }
-URGENT = {'payment_orphan', 'new_login', 'payment_on_closed', 'payment_dispute', 'refund_failed'}   # arrivano anche durante il silenzio notturno
+URGENT = {'payment_orphan', 'new_login', 'payment_on_closed', 'payment_dispute', 'refund_failed', 'balance_unexpected'}   # arrivano anche durante il silenzio notturno
 
 # Servizi di notifica ammessi (evita che il server venga usato per chiamare indirizzi arbitrari)
 ALLOWED_PUSH_HOSTS = ('fcm.googleapis.com', 'updates.push.services.mozilla.com', 'push.apple.com',
@@ -134,6 +138,24 @@ def build(kind: str, ctx: dict) -> dict:
         return dict(title='Prenotazione confermata',
                     body=f"{nome(b)} ha pagato {euro(paid)} per il soggiorno {periodo(b['check_in'], b['check_out'])}.",
                     discreet='Pagamento ricevuto: una prenotazione è confermata.', url=booking_url(b['id']))
+    if kind == 'balance_paid':
+        return dict(title='Saldo ricevuto',
+                    body=f"{nome(b)} ha pagato il saldo di {euro(ctx.get('amount'))} per il soggiorno "
+                         f"{periodo(b['check_in'], b['check_out'])}: la prenotazione è interamente pagata.",
+                    discreet='Un ospite ha pagato il saldo.', url=booking_url(b['id']))
+    if kind == 'balance_overdue':
+        due = max(0.0, float(b.get('total_price') or 0) - float(b.get('amount_paid') or b.get('deposit_amount') or 0))
+        return dict(title='Saldo non pagato',
+                    body=f"{nome(b)} non ha ancora pagato il saldo di {euro(due)} ({periodo(b['check_in'], b['check_out'])}). "
+                         "Gli ho mandato un promemoria: decidi tu se rimandare il link o cancellare.",
+                    discreet='Un saldo è scaduto senza pagamento.', url=booking_url(b['id']))
+    if kind == 'balance_unexpected':
+        chi = nome(b) if b else 'Un ospite'
+        return dict(title='Saldo da verificare',
+                    body=f"{chi} ha pagato un saldo di {euro(ctx.get('amount'))}, ma la prenotazione era cancellata o già "
+                         "saldata. Controlla: potrebbe servire un rimborso.",
+                    discreet='Un pagamento richiede una verifica urgente.',
+                    url=booking_url(b['id']) if b else '/admin/bookings')
     if kind == 'payment_expired':
         return dict(title='Pagamento non completato',
                     body=f"{nome(b)} non ha pagato entro la scadenza: le date {periodo(b['check_in'], b['check_out'])} sono di nuovo libere.",

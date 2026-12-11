@@ -1,7 +1,8 @@
 """Prenotazione su richiesta: l'ospite invia una richiesta, il proprietario accetta o rifiuta.
 
 Flusso:
-  request ──(accetta)──> awaiting_payment ──(paga dal link)──> confirmed
+  request ──(accetta)──> awaiting_payment ──(paga dal link: tutto o acconto)──> confirmed
+     ├──(accetta, «paga in struttura»)──> confirmed (nessun pagamento online)
      │                        └──(scade il link)──> expired
      ├──(rifiuta)──> rejected
      └──(nessuna risposta entro request_hold_hours)──> expired
@@ -16,6 +17,7 @@ from fastapi import APIRouter, Depends, HTTPException, Request
 from auth import get_current_admin
 from db import db, get_settings, FRONTEND_URL
 import messaging
+import payment_plan
 import whatsapp_queue
 from models import Booking, BookingRequestCreate, RejectRequest, Subscriber
 from pricing import BLOCKING_STATUSES, compute_dual_pricing, dates_available
@@ -45,6 +47,9 @@ async def create_booking_request(payload: BookingRequestCreate, request: Request
     if not await dates_available(payload.check_in, payload.check_out):
         raise HTTPException(409, 'Date non disponibili')
 
+    if payload.payment_choice not in payment_plan.allowed_choices(settings, payload.check_in, payload.is_refundable, 'request'):
+        raise HTTPException(400, 'Questo modo di pagamento non è disponibile per le date o la tariffa scelte.')
+
     pricing = await compute_dual_pricing(payload.check_in, payload.check_out)
     total = pricing['refundable_total'] if payload.is_refundable else pricing['non_refundable_total']
     hold_hours = int(settings.get('request_hold_hours', 24))
@@ -59,7 +64,7 @@ async def create_booking_request(payload: BookingRequestCreate, request: Request
         children=payload.children,
         total_price=total,
         deposit_amount=round(total * settings.get('deposit_percent', 30.0) / 100.0, 2),
-        payment_choice='full',
+        payment_choice=payload.payment_choice,
         is_refundable=payload.is_refundable,
         status='request',
         payment_status='unpaid',
@@ -69,6 +74,7 @@ async def create_booking_request(payload: BookingRequestCreate, request: Request
         contact_whatsapp=payload.contact_whatsapp,
         terms_accepted_at=_now().isoformat(),
         request_expires_at=(_now() + timedelta(hours=hold_hours)).isoformat(),
+        **(payment_plan.deposit_fields(payload.check_in, settings) if payload.payment_choice == 'deposit' else {}),
     )
     await db.bookings.insert_one(booking.model_dump())
 
@@ -95,7 +101,8 @@ async def create_booking_request(payload: BookingRequestCreate, request: Request
                                           booking=b, settings=settings, reply_to=b['guest_email']))
     asyncio.create_task(notify('new_request', booking=b))
     return {'ok': True, 'booking_id': booking.id, 'request_expires_at': booking.request_expires_at,
-            'total_price': total, 'hold_hours': hold_hours}
+            'total_price': total, 'hold_hours': hold_hours, 'payment_choice': booking.payment_choice,
+            'amount_now': payment_plan.amount_now(b), 'balance_due_date': booking.balance_due_date}
 
 
 # --- ADMIN --------------------------------------------------------------------
@@ -115,7 +122,21 @@ async def approve_request(booking_id: str, admin=Depends(get_current_admin)):
     if not await dates_available(b['check_in'], b['check_out'], exclude_id=b['id']):
         raise HTTPException(409, 'Le date non sono più disponibili (sovrapposizione con un\'altra prenotazione)')
 
+    if b.get('payment_choice') == 'property':
+        return await _confirm_pay_at_property(b)
     return await _send_payment_link(b, from_status='request')
+
+
+async def _confirm_pay_at_property(b: dict) -> dict:
+    """«Paga in struttura»: accettare la richiesta la conferma subito, senza link di pagamento."""
+    settings = await get_settings()
+    update = {'status': 'confirmed', 'decided_at': _now().isoformat()}
+    res = await db.bookings.update_one({'id': b['id'], 'status': 'request'}, {'$set': update})
+    if not res.modified_count:
+        raise HTTPException(409, 'Questa richiesta non è più in attesa di risposta')
+    b.update(update)
+    sent = await messaging.invia('prenotazione_confermata', b, settings=settings)
+    return {'ok': True, 'booking': b, 'confirmed': True, 'email_sent': sent['email'], 'whatsapp_id': sent['whatsapp_id']}
 
 
 async def _send_payment_link(b: dict, from_status: str) -> dict:
@@ -123,11 +144,18 @@ async def _send_payment_link(b: dict, from_status: str) -> dict:
     from routers.payments import create_checkout_session  # import locale: evita import circolare
 
     settings = await get_settings()
+    if b.get('payment_choice') == 'deposit' and \
+            (b.get('balance_due_date') or '') <= payment_plan.today().isoformat():
+        # accettata a ridosso della scadenza del saldo: l'acconto non ha più senso, si paga tutto
+        fix = {'payment_choice': 'full', **payment_plan.NO_DEPOSIT}
+        await db.bookings.update_one({'id': b['id']}, {'$set': fix})
+        b.update(fix)
+    choice = 'deposit' if b.get('payment_choice') == 'deposit' else 'full'
     hours = max(1, min(24, int(settings.get('payment_link_hours', 24))))
     due = _now() + timedelta(hours=hours) - timedelta(minutes=1)  # Stripe: massimo 24 ore
     try:
         session = await create_checkout_session(
-            b, float(b['total_price']), 'full', FRONTEND_URL, int(due.timestamp()), settings)
+            b, payment_plan.amount_now(b), choice, FRONTEND_URL, int(due.timestamp()), settings)
     except Exception:
         logging.exception('Stripe session create failed (payment link)')
         raise HTTPException(502, 'Impossibile creare il link di pagamento Stripe. Riprova tra poco.')
@@ -204,7 +232,7 @@ async def expire_awaiting_payment(booking_id: str):
     )
     if res.modified_count:
         await whatsapp_queue.cancel_for_booking(booking_id, keys=['richiesta_accettata'])
-        _in_background(messaging.invia('pagamento_scaduto', b, whatsapp=False))
+        _in_background(messaging.invia('pagamento_scaduto', b))
         await notify('payment_expired', booking=b)
 
 

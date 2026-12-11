@@ -10,6 +10,7 @@ from datetime import datetime, timedelta, timezone
 from zoneinfo import ZoneInfo
 
 import messaging
+import payment_plan
 import reviews
 import whatsapp_queue
 from db import db, get_settings
@@ -18,6 +19,7 @@ from notifications import notify
 ROME = ZoneInfo('Europe/Rome')
 MAX_PER_RUN = 50
 DEFAULTS = {
+    'saldo_richiesto': {'enabled': True, 'time': '10:00'},
     'promemoria_saldo': {'enabled': True, 'days': 7, 'time': '10:00'},
     'istruzioni_arrivo': {'enabled': True, 'days': 2, 'time': '10:00'},
     'promemoria_checkout': {'enabled': True, 'time': '18:00'},
@@ -36,7 +38,7 @@ def _reached(conf: dict, local: datetime) -> bool:
     return bool(conf.get('enabled', True)) and local.strftime('%H:%M') >= conf.get('time', '10:00')
 
 
-async def _each(query: dict, key: str, settings: dict, now: datetime, for_date_field: str) -> int:
+async def _each(query: dict, key: str, settings: dict, now: datetime, for_date_field: str, after=None) -> int:
     sent = 0
     for _ in range(MAX_PER_RUN):
         b = await db.bookings.find_one_and_update(
@@ -46,8 +48,17 @@ async def _each(query: dict, key: str, settings: dict, now: datetime, for_date_f
         if not b:
             break
         await messaging.invia(key, b, settings=settings, for_date=b.get(for_date_field))
+        if after:
+            await after(b, settings)
         sent += 1
     return sent
+
+
+async def _alert_balance_overdue(b: dict, settings: dict) -> None:
+    """Saldo scaduto e non pagato: avvisa il proprietario (notifica + email). Niente si cancella da solo."""
+    await notify('balance_overdue', booking=b)
+    await messaging.notify_owner('gestore_saldo_non_pagato', messaging.booking_vars(b, settings),
+                                 booking=b, settings=settings)
 
 
 async def run(now: datetime = None) -> dict:
@@ -58,11 +69,28 @@ async def run(now: datetime = None) -> dict:
     settings = await get_settings()
     done = {}
 
+    # Saldo. Acconto pagato online (ha il link personale): link del saldo qualche giorno prima della scadenza,
+    # poi, se il giorno dopo la scadenza non è ancora arrivato, promemoria all'ospite e avviso a te.
+    # Acconto segnato a mano (nessun link): un solo promemoria qualche giorno prima della scadenza,
+    # con la «modalità del saldo» che conosci tu (o con il link, se gliel'hai mandato dal pannello).
+    unpaid = {**BASE, 'payment_status': 'deposit_paid'}
+    c = _conf(settings, 'saldo_richiesto')
+    if _reached(c, local):
+        done['saldo_richiesto'] = await _each(
+            {**unpaid, 'balance_token': {'$type': 'string'}, 'check_in': {'$gt': day(0)},
+             'balance_due_date': {'$lte': day(payment_plan.BALANCE_NOTICE_DAYS)}},
+            'saldo_richiesto', settings, now, 'check_in')
     c = _conf(settings, 'promemoria_saldo')
     if _reached(c, local):
-        done['promemoria_saldo'] = await _each(
-            {**BASE, 'payment_status': 'deposit_paid', 'check_in': {'$gt': day(0), '$lte': day(int(c['days']))}},
+        overdue = await _each(
+            {**unpaid, 'balance_token': {'$type': 'string'}, 'check_in': {'$gte': day(0)},
+             'balance_due_date': {'$lt': day(0)}},
+            'promemoria_saldo', settings, now, 'check_in', after=_alert_balance_overdue)
+        manual = await _each(
+            {**unpaid, 'balance_token': {'$not': {'$type': 'string'}}, 'check_in': {'$gt': day(0),
+             '$lte': day(payment_plan.due_days(settings) + payment_plan.BALANCE_NOTICE_DAYS)}},
             'promemoria_saldo', settings, now, 'check_in')
+        done['promemoria_saldo'] = overdue + manual
 
     c = _conf(settings, 'istruzioni_arrivo')
     if _reached(c, local):

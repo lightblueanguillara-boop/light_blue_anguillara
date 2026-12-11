@@ -65,7 +65,8 @@ class Booking(BaseModel):
     children: int = 0
     total_price: float
     deposit_amount: float
-    payment_choice: Literal['deposit', 'full'] = 'deposit'
+    # come paga l'ospite: tutto online, acconto online + saldo online più tardi, tutto in struttura all'arrivo
+    payment_choice: Literal['deposit', 'full', 'property'] = 'full'
     is_refundable: bool = True
     status: Literal['pending', 'confirmed', 'cancelled', 'external', 'request', 'awaiting_payment', 'rejected', 'expired', 'blocked'] = 'pending'
     payment_status: Literal['unpaid', 'deposit_paid', 'fully_paid', 'refunded'] = 'unpaid'
@@ -83,6 +84,10 @@ class Booking(BaseModel):
     payment_url: Optional[str] = None
     decided_at: Optional[str] = None
     rejection_reason: Optional[str] = None
+    # Acconto: entro quando va pagato il saldo e link personale (non scade) per pagarlo
+    balance_due_days: Optional[int] = None    # giorni prima dell'arrivo (fissati al momento della richiesta)
+    balance_due_date: Optional[str] = None    # AAAA-MM-GG
+    balance_token: Optional[str] = None
     created_at: str = Field(default_factory=lambda: datetime.now(timezone.utc).isoformat())
 
 class BookingCreate(BaseModel):
@@ -93,7 +98,7 @@ class BookingCreate(BaseModel):
     check_out: str
     adults: int = Field(default=2, ge=1, le=10)
     children: int = Field(default=0, ge=0, le=10)
-    payment_choice: Literal['deposit', 'full'] = 'deposit'
+    payment_choice: Literal['deposit', 'full', 'property'] = 'full'
     is_refundable: bool = True
     notes: Optional[str] = Field(default=None, max_length=2000)
     consent_newsletter: bool = False
@@ -250,6 +255,10 @@ class VillaSettings(BaseModel):
     default_price_per_night: float = 120.0
     deposit_percent: float = 30.0
     non_refundable_discount_percent: float = 5.0
+    # Modi di pagamento in più (in Prezzi e offerte): partono spenti, il proprietario li accende se vuole
+    deposit_enabled: bool = False          # acconto online, saldo online entro balance_due_days prima dell'arrivo
+    balance_due_days: int = 10             # = fine della disdetta gratuita della tariffa rimborsabile
+    pay_at_property_enabled: bool = False  # tutto in struttura all'arrivo (solo prenotazioni su richiesta)
     ical_airbnb_url: str = ''
     ical_booking_url: str = ''
     villa_name: str = 'Light Blue - Anguillara Sabazia'
@@ -301,6 +310,7 @@ class VillaSettings(BaseModel):
     whatsapp_open_with: Literal['auto', 'app', 'web'] = 'auto'
     owner_whatsapp: str = ''
     reminders: dict = Field(default_factory=lambda: {
+        'saldo_richiesto': {'enabled': True, 'time': '10:00'},
         'promemoria_saldo': {'enabled': True, 'days': 7, 'time': '10:00'},
         'istruzioni_arrivo': {'enabled': True, 'days': 2, 'time': '10:00'},
         'promemoria_checkout': {'enabled': True, 'time': '18:00'},
@@ -311,8 +321,11 @@ class VillaSettings(BaseModel):
 # Usato da operations.py per aggiornare le impostazioni globali della villa
 class SettingsUpdate(BaseModel):
     default_price_per_night: Optional[float] = Field(default=None, gt=0, le=100000)
-    deposit_percent: Optional[float] = Field(default=None, ge=0, le=100)
+    deposit_percent: Optional[float] = Field(default=None, ge=1, le=99)
     non_refundable_discount_percent: Optional[float] = Field(default=None, ge=0, le=90)
+    deposit_enabled: Optional[bool] = None
+    balance_due_days: Optional[int] = Field(default=None, ge=1, le=60)
+    pay_at_property_enabled: Optional[bool] = None
     ical_airbnb_url: Optional[str] = None
     ical_booking_url: Optional[str] = None
     villa_name: Optional[str] = None
@@ -374,7 +387,7 @@ class SettingsUpdate(BaseModel):
         if v is None:
             return v
         import re as _re
-        allowed = {'promemoria_saldo': (1, 30), 'istruzioni_arrivo': (0, 14), 'promemoria_checkout': None,
+        allowed = {'saldo_richiesto': None, 'promemoria_saldo': (1, 30), 'istruzioni_arrivo': (0, 14), 'promemoria_checkout': None,
                    'grazie_recensione': None, 'whatsapp_da_inviare': None}
         clean = {}
         for key, conf in v.items():

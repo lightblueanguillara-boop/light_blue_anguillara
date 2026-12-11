@@ -10,6 +10,7 @@ BOOKING_VARS = [
     'modalita_saldo', 'politica_cancellazione', 'tassa_soggiorno', 'indirizzo', 'link_mappa', 'telefono',
     'ora_checkin', 'ora_checkout', 'come_arrivare', 'parcheggio', 'istruzioni_ingresso', 'wifi',
     'istruzioni_checkout', 'link_recensione', 'ore_risposta', 'link_sito', 'link_pannello', 'firma',
+    'acconto', 'scadenza_saldo', 'nota_saldo', 'link_saldo', 'scelta_pagamento',
 ]
 CONTACT_VARS = ['nome', 'nome_completo', 'messaggio', 'telefono', 'link_sito', 'link_pannello', 'firma']
 # Modelli da usare a mano (scheda «Scrivi email»: Inbox, prenotazione, marketing). Le righe con dati che mancano spariscono.
@@ -17,7 +18,10 @@ MANUAL_VARS = ['nome', 'nome_completo', 'data_arrivo', 'data_partenza', 'notti',
                'link_sito', 'link_prenota', 'firma']
 
 EXTRA_VARS = {
+    'richiesta_ricevuta': ['dopo_accettazione'],
     'richiesta_accettata': ['scadenza_pagamento', 'link_pagamento'],
+    'saldo_ricevuto': ['importo_pagato'],
+    'gestore_saldo_ricevuto': ['importo_pagato'],
     'richiesta_rifiutata': ['motivo'],
     'prenotazione_cancellata': ['nota_rimborso'],
 }
@@ -25,6 +29,8 @@ EXTRA_VARS = {
 # Pulsanti nelle email: (etichetta, variabile con il link, principale?)
 BUTTONS = {
     'richiesta_accettata': [('Paga e conferma', 'link_pagamento', True)],
+    'saldo_richiesto': [('Paga il saldo', 'link_saldo', True)],
+    'promemoria_saldo': [('Paga il saldo', 'link_saldo', True)],
     'istruzioni_arrivo': [('Apri la mappa', 'link_mappa', False)],
     'grazie_recensione': [('Lascia una recensione', 'link_recensione', True)],
     'risposta_date_disponibili': [('Prenota ora', 'link_prenota', True)],
@@ -36,6 +42,8 @@ BUTTONS = {
     'gestore_nuova_richiesta': [('Apri nel pannello', 'link_pannello', True)],
     'gestore_nuovo_messaggio': [('Rispondi dal pannello', 'link_pannello', True)],
     'gestore_pagamento_ricevuto': [('Apri nel pannello', 'link_pannello', True)],
+    'gestore_saldo_ricevuto': [('Apri nel pannello', 'link_pannello', True)],
+    'gestore_saldo_non_pagato': [('Apri nel pannello', 'link_pannello', True)],
 }
 
 # Email con l'evento per il calendario (.ics + pulsanti Google / Apple-Outlook)
@@ -52,7 +60,9 @@ INFO = {
     'prenotazione_confermata': 'Quando arriva il pagamento o crei una prenotazione manuale',
     'prenotazione_modificata': "Quando cambi date, ospiti o tariffa di una prenotazione",
     'prenotazione_cancellata': 'Quando cancelli una prenotazione (con o senza rimborso)',
-    'promemoria_saldo': "Promemoria automatico del saldo, solo per chi ha pagato un acconto",
+    'saldo_richiesto': "Automatico, qualche giorno prima della scadenza del saldo (chi ha pagato l'acconto online): contiene il link per pagare il saldo. Puoi mandarlo anche a mano dalla scheda della prenotazione",
+    'promemoria_saldo': "Automatico: il giorno dopo la scadenza, se il saldo non è ancora arrivato (avvisa anche te). Per un acconto segnato a mano parte qualche giorno prima della scadenza",
+    'saldo_ricevuto': "Quando l'ospite paga il saldo online",
     'istruzioni_arrivo': "Automatico, qualche giorno prima dell'arrivo",
     'promemoria_checkout': 'Automatico, la sera prima della partenza',
     'grazie_recensione': "Automatico, il giorno dopo la partenza (porta alla pagina delle recensioni del sito). Puoi mandarlo anche quando vuoi da «Recensioni»",
@@ -60,6 +70,8 @@ INFO = {
     'gestore_nuova_richiesta': 'A te, quando arriva una nuova richiesta',
     'gestore_nuovo_messaggio': 'A te, quando qualcuno scrive dal sito',
     'gestore_pagamento_ricevuto': 'A te, quando un ospite paga e la prenotazione si conferma',
+    'gestore_saldo_ricevuto': "A te, quando un ospite paga il saldo online",
+    'gestore_saldo_non_pagato': "A te, il giorno dopo la scadenza, se un ospite non ha ancora pagato il saldo",
     'risposta_date_disponibili': 'Da usare a mano: risposta a chi chiede se le date sono libere',
     'risposta_date_non_disponibili': 'Da usare a mano: risposta quando le date sono già occupate',
     'offerta_last_minute': 'Da usare a mano o nel Marketing: offerta per i prossimi giorni',
@@ -73,11 +85,13 @@ TITLES = {
     'richiesta_rifiutata': 'Richiesta non accettata', 'richiesta_scaduta': 'Richiesta scaduta senza risposta',
     'pagamento_scaduto': 'Pagamento non completato', 'prenotazione_confermata': 'Prenotazione confermata',
     'prenotazione_modificata': 'Prenotazione modificata', 'prenotazione_cancellata': 'Prenotazione cancellata',
+    'saldo_richiesto': 'Link per il saldo', 'saldo_ricevuto': 'Saldo ricevuto',
     'promemoria_saldo': 'Promemoria del saldo', 'istruzioni_arrivo': "Istruzioni per l'arrivo",
     'promemoria_checkout': 'Promemoria check-out', 'grazie_recensione': 'Grazie e recensione',
     'contatto_ricevuto': 'Messaggio ricevuto', 'gestore_nuova_richiesta': 'Nuova richiesta (a te)',
     'gestore_nuovo_messaggio': 'Nuovo messaggio dal sito (a te)',
     'gestore_pagamento_ricevuto': 'Pagamento ricevuto (a te)',
+    'gestore_saldo_ricevuto': 'Saldo ricevuto (a te)', 'gestore_saldo_non_pagato': 'Saldo non pagato (a te)',
     'risposta_date_disponibili': 'Risposta: date disponibili', 'risposta_date_non_disponibili': 'Risposta: date non disponibili',
     'offerta_last_minute': 'Offerta last minute', 'auguri_natale': 'Auguri di Natale e buone feste',
     'auguri_pasqua': 'Buona Pasqua', 'estate_lago': "Arriva l'estate sul lago",
@@ -98,7 +112,8 @@ def is_manual(key: str) -> bool:
     """Modello da usare a mano (di partenza o creato dal proprietario)."""
     return key in MANUAL_KEYS or str(key).startswith(CUSTOM_PREFIX)
 
-GESTORE_KEYS = {'gestore_nuova_richiesta', 'gestore_nuovo_messaggio', 'gestore_pagamento_ricevuto'}
+GESTORE_KEYS = {'gestore_nuova_richiesta', 'gestore_nuovo_messaggio', 'gestore_pagamento_ricevuto',
+                'gestore_saldo_ricevuto', 'gestore_saldo_non_pagato'}
 CONTACT_KEYS = {'contatto_ricevuto', 'gestore_nuovo_messaggio'}
 
 
@@ -120,8 +135,9 @@ Partenza: {data_partenza}
 Notti: {notti}
 Ospiti: {ospiti}
 Totale: {totale}
+Pagamento: {scelta_pagamento}
 
-Ti rispondiamo entro {ore_risposta} ore. Se la richiesta viene accettata ti mandiamo un link per pagare in modo sicuro: fino ad allora non ti addebitiamo nulla e le date restano riservate per te.
+Ti rispondiamo entro {ore_risposta} ore. Se la richiesta viene accettata {dopo_accettazione}: fino ad allora non ti addebitiamo nulla e le date restano riservate per te.
 
 A presto,
 {firma}"""),
@@ -137,6 +153,8 @@ Arrivo: {data_arrivo}
 Partenza: {data_partenza}
 Ospiti: {ospiti}
 Totale: {totale}
+Acconto da pagare ora: {acconto}
+Saldo: {da_saldare} entro {scadenza_saldo} (ti mandiamo noi il link per pagarlo)
 
 Se il pagamento non arriva entro la scadenza le date tornano disponibili per altri ospiti.
 
@@ -150,6 +168,8 @@ abbiamo accettato la tua richiesta!
 
 📅 *{data_arrivo} → {data_partenza}*
 Totale: {totale}
+Acconto da pagare ora: *{acconto}*
+Saldo: {da_saldare} entro {scadenza_saldo}
 
 Per confermare completa il pagamento entro *{scadenza_pagamento}*:
 👉 {link_pagamento}
@@ -197,6 +217,13 @@ Non ti abbiamo addebitato nulla. Se vuoi ancora venire da noi, invia una nuova r
 
 A presto,
 {firma}"""),
+    dict(key='pagamento_scaduto', channel='whatsapp', body="""Ciao {nome},
+
+il tempo per il pagamento del soggiorno *{data_arrivo} → {data_partenza}* è scaduto e le date sono tornate disponibili.
+
+Non ti abbiamo addebitato nulla. Se vuoi ancora venire da noi scrivici pure qui!
+
+_{firma}_"""),
     # ------------------------------------------------------------------ 6
     dict(key='prenotazione_confermata', channel='email', subject='Prenotazione confermata, ti aspettiamo!', body="""Ciao {nome},
 
@@ -210,7 +237,9 @@ Ospiti: {ospiti}
 Totale: {totale}
 Pagato: {pagato}
 Da saldare: {da_saldare}
+Scadenza del saldo: {scadenza_saldo}
 Modalità del saldo: {modalita_saldo}
+{nota_saldo}
 
 Indirizzo: {indirizzo}
 {link_mappa}
@@ -231,6 +260,9 @@ la tua prenotazione è confermata, ti aspettiamo!
 📅 *{data_arrivo} → {data_partenza}*
 🕘 Check-in dalle *{ora_checkin}*
 📍 {indirizzo}
+Da saldare: *{da_saldare}*
+Scadenza del saldo: {scadenza_saldo}
+Modalità del saldo: {modalita_saldo}
 
 Qualche giorno prima dell'arrivo ti scriviamo con tutte le istruzioni.
 
@@ -281,21 +313,70 @@ Trovi i dettagli nella tua email.
 
 _{firma}_"""),
     # ------------------------------------------------------------------ 9
+    dict(key='saldo_richiesto', channel='email', subject='È il momento del saldo', body="""Ciao {nome},
+
+il tuo soggiorno dal {data_arrivo} al {data_partenza} si avvicina! Come previsto, ti chiediamo di pagare il saldo entro {scadenza_saldo}.
+
+Totale del soggiorno: {totale}
+Già pagato: {pagato}
+Saldo da pagare: {da_saldare}
+
+Puoi pagarlo con la carta, in modo sicuro, da questo link personale:
+{link_saldo}
+
+Il link resta valido: puoi usarlo quando vuoi, entro la scadenza.
+
+Per qualsiasi domanda rispondi pure a questa email.
+
+A presto,
+{firma}"""),
+    dict(key='saldo_richiesto', channel='whatsapp', body="""Ciao {nome} 🌊
+
+il tuo soggiorno si avvicina!
+📅 *{data_arrivo} → {data_partenza}*
+
+Ti ricordiamo il saldo di *{da_saldare}* entro *{scadenza_saldo}*.
+Puoi pagarlo con la carta da qui:
+👉 {link_saldo}
+
+_{firma}_"""),
     dict(key='promemoria_saldo', channel='email', subject='Promemoria del saldo', body="""Ciao {nome},
 
-manca una settimana al tuo arrivo! Ti ricordiamo che resta da saldare {da_saldare} per il soggiorno dal {data_arrivo} al {data_partenza}.
+ti ricordiamo che per il soggiorno dal {data_arrivo} al {data_partenza} resta da saldare {da_saldare}.
 
+Scadenza: {scadenza_saldo}
 Modalità del saldo: {modalita_saldo}
 
-Per qualsiasi domanda rispondi a questa email.
+Puoi pagarlo con la carta da questo link personale:
+{link_saldo}
+
+Se hai già pagato, ignora pure questo messaggio. Per qualsiasi domanda rispondi a questa email.
 
 A presto,
 {firma}"""),
     dict(key='promemoria_saldo', channel='whatsapp', body="""Ciao {nome} 🌊
 
-manca una settimana al tuo arrivo!
-Ti ricordiamo il saldo di *{da_saldare}*.
+ti ricordiamo il saldo di *{da_saldare}* per il soggiorno *{data_arrivo} → {data_partenza}*.
+Scadenza: {scadenza_saldo}
 Modalità: {modalita_saldo}
+👉 {link_saldo}
+
+Se hai già pagato ignora pure questo messaggio.
+
+_{firma}_"""),
+    dict(key='saldo_ricevuto', channel='email', subject='Saldo ricevuto, grazie!', body="""Ciao {nome},
+
+abbiamo ricevuto il saldo di {importo_pagato}: il soggiorno dal {data_arrivo} al {data_partenza} è interamente pagato.
+
+Totale pagato: {pagato}
+
+Qualche giorno prima dell'arrivo ti mandiamo le istruzioni per raggiungerci ed entrare in casa.
+
+A presto,
+{firma}"""),
+    dict(key='saldo_ricevuto', channel='whatsapp', body="""Ciao {nome} 🌊
+
+abbiamo ricevuto il saldo di *{importo_pagato}*, grazie! Il soggiorno *{data_arrivo} → {data_partenza}* è interamente pagato.
 
 _{firma}_"""),
     # ------------------------------------------------------------------ 10
@@ -384,6 +465,7 @@ Arrivo: {data_arrivo}
 Partenza: {data_partenza}
 Ospiti: {ospiti}
 Totale: {totale}
+Pagamento scelto: {scelta_pagamento}
 
 Hai {ore_risposta} ore per rispondere, poi la richiesta si chiude da sola:
 {link_pannello}"""),
@@ -398,6 +480,24 @@ Rispondi dal pannello:
 Arrivo: {data_arrivo}
 Partenza: {data_partenza}
 Ospiti: {ospiti}
+Da saldare: {da_saldare}
+Scadenza del saldo: {scadenza_saldo}
+
+{link_pannello}"""),
+    dict(key='gestore_saldo_ricevuto', channel='email', subject='Saldo ricevuto: {nome_completo}', body="""{nome_completo} ha pagato il saldo di {importo_pagato}: la prenotazione è interamente pagata.
+
+Arrivo: {data_arrivo}
+Partenza: {data_partenza}
+Totale pagato: {pagato}
+
+{link_pannello}"""),
+    dict(key='gestore_saldo_non_pagato', channel='email', subject='Saldo non pagato: {nome_completo}', body="""{nome_completo} non ha ancora pagato il saldo di {da_saldare}, che scadeva {scadenza_saldo}.
+
+Arrivo: {data_arrivo}
+Partenza: {data_partenza}
+Già pagato: {pagato}
+
+All'ospite abbiamo mandato un promemoria con il link per pagare. Dalla scheda della prenotazione puoi rimandargli il link del saldo oppure cancellare la prenotazione: decidi tu, niente si cancella da solo.
 
 {link_pannello}"""),
     # ------------------------------------------------------------------ modelli da usare a mano

@@ -14,6 +14,8 @@ from urllib.parse import quote
 from zoneinfo import ZoneInfo
 
 import message_templates as T
+import money
+import payment_plan
 import reviews
 import short_links
 import whatsapp_queue
@@ -154,11 +156,58 @@ def _policy(b: dict) -> str:
 
 
 def paid_amount(b: dict) -> float:
-    if b.get('payment_status') == 'deposit_paid':
-        return float(b.get('deposit_amount') or 0)
-    if b.get('payment_status') == 'fully_paid':
-        return float(b.get('total_price') or 0)
+    """Quanto ha pagato l'ospite (acconto, acconto + saldo, o tutto)."""
+    if b.get('payment_status') in ('deposit_paid', 'fully_paid'):
+        return money.received(b)
     return 0.0
+
+
+def _balance_date(b: dict, settings: dict) -> str:
+    """Scadenza del saldo (AAAA-MM-GG): quella fissata con l'acconto online; per un acconto segnato a mano,
+    i giorni impostati in «Prezzi e offerte»."""
+    if b.get('balance_due_date'):
+        return b['balance_due_date']
+    if b.get('payment_status') == 'deposit_paid' and b.get('check_in'):
+        try:
+            return payment_plan.due_date(b['check_in'], payment_plan.due_days(settings))
+        except (ValueError, TypeError):
+            return ''
+    return ''
+
+
+def payment_vars(b: dict, settings: dict) -> dict:
+    """Come paga l'ospite: acconto, saldo, scadenza, link del saldo, frasi pronte per i messaggi."""
+    choice, ps = b.get('payment_choice'), b.get('payment_status')
+    due = payment_plan.balance_due(b)
+    deposit = choice == 'deposit' and ps in ('unpaid', 'deposit_paid')
+    when = fmt_date(_balance_date(b, settings)) if due > 0 and (deposit or ps == 'deposit_paid') else ''
+    online = bool(b.get('balance_token')) and due > 0
+    if choice == 'property' and ps == 'unpaid':
+        mode = 'in struttura, al tuo arrivo'
+    elif online:
+        mode = 'online con la carta'
+    else:
+        mode = settings.get('balance_payment_method') or ''
+    if choice == 'deposit' and ps == 'unpaid':
+        scelta = f"acconto di {_eur(payment_plan.amount_now(b))} online, saldo di {_eur(due)} entro {when}"
+        dopo = "ti mandiamo un link per pagare l'acconto in modo sicuro"
+    elif choice == 'property':
+        scelta, dopo = "tutto in struttura, all'arrivo", "la prenotazione è subito confermata e paghi tutto all'arrivo, in struttura"
+    else:
+        # «tutto online» si scrive solo se l'ospite poteva scegliere altro (con le opzioni spente i testi restano come prima)
+        other = settings.get('deposit_enabled') or settings.get('pay_at_property_enabled')
+        scelta, dopo = ('tutto online' if other else ''), 'ti mandiamo un link per pagare in modo sicuro'
+    return {
+        'da_saldare': _eur(due) if due > 0 else '',
+        'acconto': _eur(payment_plan.amount_now(b)) if deposit else '',
+        'scadenza_saldo': when,
+        'modalita_saldo': mode if due > 0 else '',
+        'nota_saldo': ('Qualche giorno prima della scadenza ti mandiamo il link per pagare il saldo con la carta.'
+                       if online and ps == 'deposit_paid' else ''),
+        'link_saldo': payment_plan.balance_link(b) if online and ps == 'deposit_paid' else '',
+        'scelta_pagamento': scelta,
+        'dopo_accettazione': dopo,
+    }
 
 
 def refund_note(paid: float, refund) -> str:
@@ -198,7 +247,6 @@ def booking_vars(b: dict, settings: dict, extra: dict = None) -> dict:
     """Tutti i dati di una prenotazione, con gli stessi nomi in ogni modello e in ogni invio automatico."""
     total = float(b.get('total_price') or 0)
     paid = paid_amount(b)
-    due = round(total - paid, 2) if b.get('payment_status') == 'deposit_paid' else 0
     full_name = (b.get('guest_name') or '').strip()
     v = common_vars(settings) | {
         'nome': full_name.split(' ')[0] if full_name else '',
@@ -206,8 +254,7 @@ def booking_vars(b: dict, settings: dict, extra: dict = None) -> dict:
         'data_arrivo': fmt_date(b.get('check_in')), 'data_partenza': fmt_date(b.get('check_out')),
         'notti': _nights(b), 'ospiti': _guests(b),
         'totale': _eur(total) if total else '', 'pagato': _eur(paid) if paid else '',
-        'da_saldare': _eur(due) if due > 0 else '',
-        'modalita_saldo': (settings.get('balance_payment_method') or '') if due > 0 else '',
+        **payment_vars(b, settings),
         'politica_cancellazione': _policy(b),
         'scadenza_pagamento': fmt_deadline(b.get('payment_due_at')),
         'link_pagamento': b.get('payment_url') or '',
@@ -231,7 +278,8 @@ def contact_vars(msg: dict, settings: dict) -> dict:
 SAMPLE_BOOKING = {
     'id': 'esempio', 'guest_name': 'Giulia Russo', 'guest_email': 'giulia@example.com', 'guest_phone': '3331234567',
     'check_in': '2026-12-12', 'check_out': '2026-12-15', 'adults': 2, 'children': 1, 'total_price': 360,
-    'deposit_amount': 108, 'payment_status': 'deposit_paid', 'is_refundable': True,
+    'deposit_amount': 108, 'payment_status': 'deposit_paid', 'payment_choice': 'deposit', 'is_refundable': True,
+    'balance_due_date': '2026-12-02', 'balance_token': 'esempio',
     'payment_url': 'https://checkout.stripe.com/c/pay/cs_test_esempio_di_link_di_pagamento_molto_lungo',
     'payment_due_at': '2026-12-01T17:30:00+00:00', 'rejection_reason': 'la casa non è disponibile in quelle date',
 }
@@ -242,7 +290,7 @@ def sample_vars(key: str, settings: dict) -> dict:
     if key in T.CONTACT_KEYS:
         return contact_vars({'id': 'esempio', 'name': 'Elena Conti',
                              'message': 'Buongiorno, la casa è libera il primo weekend di dicembre?'}, settings)
-    return booking_vars(SAMPLE_BOOKING, settings, {'nota_rimborso': refund_note(360, 200)})
+    return booking_vars(SAMPLE_BOOKING, settings, {'nota_rimborso': refund_note(360, 200), 'importo_pagato': _eur(252)})
 
 
 # ------------------------------------------------------------------ email
@@ -467,4 +515,4 @@ async def booking_dates_changed(booking_id: str) -> None:
     await whatsapp_queue.cancel_for_booking(booking_id, keys=REMINDER_KEYS + ['prenotazione_confermata'])
 
 
-REMINDER_KEYS = ['promemoria_saldo', 'istruzioni_arrivo', 'promemoria_checkout', 'grazie_recensione']
+REMINDER_KEYS = ['saldo_richiesto', 'promemoria_saldo', 'istruzioni_arrivo', 'promemoria_checkout', 'grazie_recensione']

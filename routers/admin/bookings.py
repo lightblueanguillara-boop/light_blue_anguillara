@@ -1,4 +1,4 @@
-"""Bookings CRUD + refund + balance-reminder."""
+"""Bookings CRUD + refund + saldo (link e promemoria)."""
 import asyncio
 import logging
 import uuid
@@ -12,6 +12,7 @@ from auth import get_current_admin
 from db import db, get_settings, STRIPE_API_KEY
 from email_helpers import is_placeholder_email, _it_date
 import messaging
+import payment_plan
 import whatsapp_queue
 from models import BookingUpdate, RefundRequest, _validate_iso_date
 from pricing import BLOCKING_STATUSES, compute_refund_amount
@@ -142,6 +143,18 @@ async def update_booking(booking_id: str, updates: BookingUpdate, admin=Depends(
                     f"Le date modificate si sovrappongono con la prenotazione di {existing_overlap.get('guest_name')} ({_it_date(existing_overlap.get('check_in'))} → {_it_date(existing_overlap.get('check_out'))})"
                 )
 
+    if current_b and patch.get('payment_status') and patch['payment_status'] != current_b.get('payment_status'):
+        if patch['payment_status'] != 'deposit_paid':
+            # segnata a mano come saldata (o altro): il link del saldo ancora aperto non deve più incassare
+            from routers.payments import close_balance_pages
+            if not await close_balance_pages(current_b['id']):
+                raise HTTPException(409, "L'ospite sta pagando il saldo online proprio ora, o Stripe non risponde: "
+                                         "ricarica la pagina tra poco.")
+        if patch['payment_status'] in PAID_STATES and not current_b.get('paid_at'):
+            patch['paid_at'] = datetime.now(timezone.utc).isoformat()   # incasso segnato a mano: data per i Pagamenti
+    if current_b and current_b.get('balance_due_days') and 'check_in' in patch:
+        patch['balance_due_date'] = payment_plan.due_date(patch['check_in'], current_b['balance_due_days'])
+
     patch['updated_at'] = datetime.now(timezone.utc).isoformat()
     result = await db.bookings.update_one({'id': decoded_id}, {'$set': patch})
     if result.matched_count == 0 and decoded_id != booking_id:
@@ -185,6 +198,9 @@ async def delete_booking(booking_id: str, admin=Depends(get_current_admin)):
         tx = await latest_tx(b['id'])
         if tx and await _expire_session(tx['session_id']) in ('complete', 'unknown'):
             raise HTTPException(409, 'Il pagamento risulta completato o in verifica: ricarica la pagina e riprova tra poco.')
+    from routers.payments import close_balance_pages
+    if not await close_balance_pages(decoded_id):
+        raise HTTPException(409, "L'ospite sta pagando il saldo online proprio ora, o Stripe non risponde: ricarica la pagina tra poco.")
 
     settings = await get_settings()
 
@@ -211,21 +227,46 @@ PAID_STATES = ('deposit_paid', 'fully_paid')
 
 async def _stripe_payment_intent(b: dict):
     """Pagamento Stripe da cui rimborsare (None se la prenotazione non è stata pagata online)."""
-    tx = await db.payment_transactions.find_one({'booking_id': b['id'], 'payment_status': 'paid'}, {'_id': 0})
-    return (tx or {}).get('payment_intent_id') or b.get('payment_intent_id')
+    intents = await _paid_intents(b)
+    return intents[0][0] if intents else None
+
+
+async def _paid_intents(b: dict) -> list:
+    """Pagamenti online della prenotazione [(payment_intent, importo)], dal più recente: saldo, poi acconto."""
+    out = []
+    async for tx in db.payment_transactions.find({'booking_id': b['id'], 'payment_status': 'paid'},
+                                                  {'_id': 0}).sort('created_at', -1):
+        if not tx.get('payment_intent_id'):
+            continue
+        if (tx.get('metadata') or {}).get('payment_choice') == 'balance' and \
+                tx['payment_intent_id'] != b.get('balance_payment_intent_id'):
+            continue   # saldo arrivato quando non era atteso (vedi «extra_payments»): non fa parte dell'incassato
+        out.append((tx['payment_intent_id'], round(float(tx.get('amount') or 0), 2)))
+    if not out and b.get('payment_intent_id'):
+        out.append((b['payment_intent_id'], round(money.received(b), 2)))
+    return out
+
+
+def refunded_by_intent(b: dict) -> dict:
+    """Quanto è già stato restituito su ciascun pagamento online. Le prenotazioni di prima (un solo
+    pagamento) non hanno il dettaglio: il rimborso registrato vale per il loro unico pagamento."""
+    if b.get('refunded_by_pi'):
+        return {k: round(float(v or 0), 2) for k, v in b['refunded_by_pi'].items()}
+    if b.get('refund_amount') and b.get('payment_intent_id'):
+        return {b['payment_intent_id']: round(float(b['refund_amount']), 2)}
+    return {}
 
 
 def _refunded_before(b: dict) -> float:
-    """Rimborsi già fatti fuori dal pannello, dalla Dashboard di Stripe (registrati dal webhook)."""
+    """Rimborsi già fatti prima di questo: dalla Dashboard di Stripe (registrati dal webhook) o da un
+    rimborso dal pannello rimasto a metà (acconto restituito, saldo no)."""
+    if b.get('refunded_by_pi'):
+        return round(sum(float(v or 0) for v in b['refunded_by_pi'].values()), 2)
     return round(float(b.get('refund_amount') or 0), 2) if b.get('refund_source') == 'stripe' else 0.0
 
 
 def _paid_amount(b: dict) -> float:
-    if b.get('payment_status') == 'deposit_paid':
-        return float(b.get('deposit_amount') or 0)
-    if b.get('payment_status') == 'fully_paid':
-        return float(b.get('total_price') or 0)
-    return 0.0
+    return money.received(b)
 
 
 @router.get("/admin/bookings/{booking_id}/refund-preview")
@@ -267,38 +308,59 @@ async def cancel_and_refund(booking_id: str, payload: RefundRequest, admin=Depen
         raise HTTPException(400, f'Importo non valido: puoi rimborsare da 0 a {remaining:.2f} €')
 
     refund_id = None
+    by_pi = refunded_by_intent(b)
     if refund_amount > 0:
-        pi = await _stripe_payment_intent(b)
-        if not pi:
+        intents = await _paid_intents(b)
+        if not intents:
             raise HTTPException(400, 'Pagamento non effettuato online: il rimborso va fatto a mano '
                                      '(poi segna la prenotazione come cancellata)')
+        from routers.payments import close_balance_pages
+        if not await close_balance_pages(decoded_id):
+            raise HTTPException(409, "L'ospite sta pagando il saldo online proprio ora, o Stripe non risponde: "
+                                     "ricarica la pagina tra poco.")
         # "prenota" il rimborso: due clic ravvicinati non possono generarne due
         lock = await db.bookings.update_one({'id': decoded_id, 'refund_lock': {'$exists': False}},
                                             {'$set': {'refund_lock': datetime.now(timezone.utc).isoformat()}})
         if lock.modified_count == 0:
             raise HTTPException(409, 'Rimborso già in corso')
+        # Con acconto + saldo i pagamenti sono due: si restituisce prima dal più recente (il saldo), poi dall'altro.
         # Stessa chiave = Stripe non esegue due volte lo stesso rimborso (es. se la risposta si perde per strada).
         # Dopo un rifiuto netto di Stripe serve una chiave nuova, altrimenti riprovando si riceve lo stesso errore.
         attempt = int(b.get('refund_attempt') or 0)
-        key = f'refund-{decoded_id}' + (f'-{attempt}' if attempt else '')
-        try:
-            refund = await asyncio.to_thread(
-                stripe.Refund.create,
-                payment_intent=pi,
-                amount=int(round(refund_amount * 100)),
-                reason='requested_by_customer',
-                idempotency_key=key,
-            )
-            refund_id = getattr(refund, 'id', None)
-        except Exception as e:
-            # rifiuto netto di Stripe (dati, carta, saldo...) = sì; rete assente o guasto di Stripe (5xx) = no
-            definitive = isinstance(e, stripe.error.StripeError) and \
-                not isinstance(e, stripe.error.APIConnectionError) and (getattr(e, 'http_status', None) or 0) < 500
-            await db.bookings.update_one({'id': decoded_id}, {'$unset': {'refund_lock': ''},
-                                                              **({'$inc': {'refund_attempt': 1}} if definitive else {})})
-            logging.exception('Stripe refund failed')
-            msg = getattr(e, 'user_message', None) or 'Stripe non ha accettato il rimborso'
-            raise HTTPException(502, f'Rimborso non riuscito: {msg}')
+        left = refund_amount
+        for pi, amount in intents:
+            take = round(min(left, amount - by_pi.get(pi, 0.0)), 2)
+            if take <= 0:
+                continue
+            key = f'refund-{decoded_id}' + ('' if pi == b.get('payment_intent_id') or len(intents) == 1 else f'-{pi}') \
+                + (f'-{attempt}' if attempt else '')
+            try:
+                refund = await asyncio.to_thread(
+                    stripe.Refund.create,
+                    payment_intent=pi,
+                    amount=int(round(take * 100)),
+                    reason='requested_by_customer',
+                    idempotency_key=key,
+                )
+                refund_id = getattr(refund, 'id', None) or refund_id
+            except Exception as e:
+                # rifiuto netto di Stripe (dati, carta, saldo...) = sì; rete assente o guasto di Stripe (5xx) = no
+                definitive = isinstance(e, stripe.error.StripeError) and \
+                    not isinstance(e, stripe.error.APIConnectionError) and (getattr(e, 'http_status', None) or 0) < 500
+                done = round(refund_amount - left, 2)
+                partial = {'refunded_by_pi': by_pi, 'refund_amount': round(sum(by_pi.values()), 2)} if done > 0 else {}
+                await db.bookings.update_one({'id': decoded_id}, {'$unset': {'refund_lock': ''},
+                                                                  **({'$set': partial} if partial else {}),
+                                                                  **({'$inc': {'refund_attempt': 1}} if definitive else {})})
+                logging.exception('Stripe refund failed')
+                msg = getattr(e, 'user_message', None) or 'Stripe non ha accettato il rimborso'
+                if done > 0:
+                    msg += f' (restituiti finora {done:.2f} €: riprova per il resto)'
+                raise HTTPException(502, f'Rimborso non riuscito: {msg}')
+            by_pi[pi] = round(by_pi.get(pi, 0.0) + take, 2)
+            left = round(left - take, 2)
+            if left <= 0:
+                break
 
     now = datetime.now(timezone.utc).isoformat()
     await db.bookings.update_one(
@@ -308,6 +370,7 @@ async def cancel_and_refund(booking_id: str, payload: RefundRequest, admin=Depen
             'cancelled_at': b.get('cancelled_at') or now,
             'payment_status': 'refunded' if refund_amount + before > 0 else b.get('payment_status'),
             'refund_amount': round(refund_amount + before, 2),
+            **({'refunded_by_pi': by_pi} if by_pi else {}),
             'refund_id': refund_id or b.get('refund_id'),
             'refund_at': now,
             'refund_source': 'pannello',
@@ -356,3 +419,32 @@ async def balance_reminder(booking_id: str, admin=Depends(get_current_admin)):
     await db.bookings.update_one({'id': decoded_id},
                                  {'$set': {'last_reminder_at': now, 'reminders.promemoria_saldo': now}})
     return {'ok': bool(sent['email']), 'email_sent': bool(sent['email']), 'whatsapp_id': sent['whatsapp_id']}
+
+
+@router.post("/admin/bookings/{booking_id}/balance-link")
+async def send_balance_link(booking_id: str, admin=Depends(get_current_admin)):
+    """«Manda link del saldo»: email (e WhatsApp in coda) con il link personale per pagare il saldo online.
+    Vale anche per le prenotazioni inserite a mano con «Acconto pagato»."""
+    decoded_id = urllib.parse.unquote(booking_id)
+    b = await db.bookings.find_one({'id': decoded_id}, {'_id': 0})
+    if not b:
+        raise HTTPException(404, 'Prenotazione non trovata')
+    if b.get('status') != 'confirmed' or b.get('payment_status') != 'deposit_paid' or payment_plan.balance_due(b) < 0.5:
+        raise HTTPException(409, 'Il link del saldo si manda solo a una prenotazione confermata con «Acconto pagato» '
+                                 'e una cifra ancora da saldare.')
+    if is_placeholder_email(b.get('guest_email')) and not b.get('guest_phone'):
+        raise HTTPException(400, "Manca l'email (e il telefono) dell'ospite: non c'è modo di mandargli il link.")
+    if not b.get('balance_token'):
+        settings = await get_settings()
+        fields = payment_plan.deposit_fields(b['check_in'], settings)
+        if b.get('balance_due_date'):
+            fields.pop('balance_due_days'), fields.pop('balance_due_date')
+        await db.bookings.update_one({'id': decoded_id}, {'$set': fields})
+        b.update(fields)
+    # un WhatsApp precedente con lo stesso link è superato da questo
+    await whatsapp_queue.cancel_for_booking(decoded_id, keys=['saldo_richiesto'])
+    sent = await messaging.invia('saldo_richiesto', b)
+    now = datetime.now(timezone.utc).isoformat()
+    await db.bookings.update_one({'id': decoded_id}, {'$set': {'reminders.saldo_richiesto': now, 'last_reminder_at': now}})
+    return {'ok': True, 'email_sent': bool(sent['email']), 'whatsapp_id': sent['whatsapp_id'],
+            'link': payment_plan.balance_link(b)}

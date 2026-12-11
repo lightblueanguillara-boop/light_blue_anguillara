@@ -163,12 +163,9 @@ def compute_refund_amount(booking: dict) -> dict:
     - is_refundable = True:  100% rimborso se cancellato almeno 10 giorni prima del check-in; 0% altrimenti
     - is_refundable = False: 0% sempre
     """
+    import money
     is_refundable = booking.get('is_refundable', True)
-    total_paid = 0.0
-    if booking.get('payment_status') == 'deposit_paid':
-        total_paid = booking.get('deposit_amount', 0)
-    elif booking.get('payment_status') == 'fully_paid':
-        total_paid = booking.get('total_price', 0)
+    total_paid = money.received(booking) if booking.get('payment_status') in ('deposit_paid', 'fully_paid') else 0.0
     
     # Se non è rimborsabile, rimborso sempre 0
     if not is_refundable:

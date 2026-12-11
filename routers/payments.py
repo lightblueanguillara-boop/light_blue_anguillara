@@ -10,8 +10,10 @@ import stripe
 from fastapi import APIRouter, HTTPException, Request, BackgroundTasks
 
 from db import db, get_settings, STRIPE_API_KEY, STRIPE_WEBHOOK_SECRET, ADMIN_NOTIFY_EMAIL, FRONTEND_URL
-from email_helpers import send_email_async
+from email_helpers import _eur, send_email_async
 import messaging
+import money
+import payment_plan
 import whatsapp_queue
 from models import Booking, BookingCreate, PaymentTransaction, Subscriber
 from pricing import BLOCKING_STATUSES, compute_dual_pricing, dates_available
@@ -68,6 +70,9 @@ async def _mark_paid(session_id: str, payment_intent: Optional[str]):
         return  # già gestito
 
     choice = (tx.get('metadata') or {}).get('payment_choice', 'deposit')
+    if choice == 'balance':
+        await _mark_balance_paid(tx, payment_intent)
+        return
     payment = {'payment_status': 'fully_paid' if choice == 'full' else 'deposit_paid',
                'amount_paid': tx.get('amount'),   # quanto è passato davvero da Stripe
                'paid_at': datetime.now(timezone.utc).isoformat()}
@@ -118,6 +123,44 @@ async def _mark_paid(session_id: str, payment_intent: Optional[str]):
                                                    booking=booking, settings=settings))
 
 
+async def _mark_balance_paid(tx: dict, payment_intent: Optional[str]) -> None:
+    """Saldo pagato dal link personale: la prenotazione (già confermata con l'acconto) diventa saldata."""
+    b = await db.bookings.find_one({'id': tx['booking_id']}, {'_id': 0})
+    amount = round(float(tx.get('amount') or 0), 2)
+    now = datetime.now(timezone.utc).isoformat()
+    if b:
+        res = await db.bookings.update_one(
+            {'id': b['id'], 'status': 'confirmed', 'payment_status': 'deposit_paid'},
+            {'$set': {'payment_status': 'fully_paid', 'amount_paid': round(money.received(b) + amount, 2),
+                      'balance_paid_at': now, 'balance_payment_intent_id': payment_intent}})
+        if res.modified_count:
+            booking = await db.bookings.find_one({'id': b['id']}, {'_id': 0})
+            settings = await get_settings()
+            await whatsapp_queue.cancel_for_booking(b['id'], keys=['saldo_richiesto', 'promemoria_saldo'])
+            asyncio.create_task(notify('balance_paid', booking=booking, amount=amount))
+            asyncio.create_task(messaging.invia('saldo_ricevuto', booking, {'importo_pagato': _eur(amount)},
+                                                settings=settings))
+            asyncio.create_task(messaging.notify_owner(
+                'gestore_saldo_ricevuto', messaging.booking_vars(booking, settings, {'importo_pagato': _eur(amount)}),
+                booking=booking, settings=settings))
+            return
+    # Prenotazione cancellata nel frattempo, o già segnata come saldata a mano: i soldi sono arrivati
+    # lo stesso. Li registriamo a parte (senza toccare la prenotazione) e il proprietario deve saperlo subito.
+    logging.critical(f"Saldo pagato ma non atteso: prenotazione {tx['booking_id']}, {amount} EUR")
+    if b:
+        await db.bookings.update_one({'id': b['id']}, {'$push': {'extra_payments': {
+            'amount': amount, 'payment_intent_id': payment_intent, 'at': now}}})
+    await notify('balance_unexpected', booking=b, amount=amount, tag=tx['session_id'])
+    who = html.escape((b or {}).get('guest_name') or 'Un ospite')
+    state = 'cancellata' if (b or {}).get('status') == 'cancelled' else 'già segnata come saldata'
+    _alert_owner('[Light Blue] ATTENZIONE: saldo pagato su prenotazione non in attesa', (
+        f"<p>{who} ha pagato il saldo di <b>{amount:.2f} €</b> (soggiorno dal {(b or {}).get('check_in')} al "
+        f"{(b or {}).get('check_out')}), ma la prenotazione era {state}.</p>"
+        "<p>Il pagamento è registrato nella scheda della prenotazione. Controlla e, se l'ospite ha pagato due volte "
+        "o il soggiorno è annullato, restituisci l'importo dalla Dashboard di Stripe.</p>"),
+        key='gestore:saldo_inatteso')
+
+
 async def _can_confirm(booking: dict) -> bool:
     """Un pagamento può confermare la prenotazione solo se è ancora in attesa di pagamento,
     oppure se è scaduta da poco e nel frattempo le date sono rimaste libere."""
@@ -162,6 +205,18 @@ async def _expire_session(session_id: str) -> str:
         except Exception as e:
             logging.error(f'Impossibile verificare la sessione Stripe {session_id}: {e}')
             return 'unknown'
+
+
+async def close_balance_pages(booking_id: str) -> bool:
+    """Chiude le pagine Stripe del saldo ancora aperte (prima di cancellare o di segnare a mano come saldata).
+    False se una risulta già pagata o Stripe non risponde: in quel caso non si procede."""
+    async for tx in db.payment_transactions.find(
+            {'booking_id': booking_id, 'metadata.payment_choice': 'balance', 'status': 'open',
+             'payment_status': {'$ne': 'paid'}}, {'_id': 0}):
+        if await _expire_session(tx['session_id']) != 'expired':
+            return False
+        await db.payment_transactions.update_one({'session_id': tx['session_id']}, {'$set': {'status': 'expired'}})
+    return True
 
 
 async def latest_tx(booking_id: str) -> Optional[dict]:
@@ -233,11 +288,17 @@ async def _sync_refund(charge) -> None:
         return
     if b.get('refund_lock'):
         return  # rimborso dal pannello in corso: lo registra il pannello stesso
-    refunded = round((_obj_get(charge, 'amount_refunded') or 0) / 100.0, 2)
-    if refunded <= round(float(b.get('refund_amount') or 0), 2):
+    from routers.admin.bookings import refunded_by_intent
+    pi = _obj_get(charge, 'payment_intent')
+    # con acconto + saldo i pagamenti sono due: Stripe dice quanto è stato restituito su QUESTO pagamento
+    by_pi = refunded_by_intent(b)
+    on_this = round((_obj_get(charge, 'amount_refunded') or 0) / 100.0, 2)
+    if on_this <= by_pi.get(pi, 0.0):
         return  # già noto (es. fatto dal pannello)
-    full = bool(_obj_get(charge, 'refunded'))
-    update = {'refund_amount': refunded, 'refund_at': datetime.now(timezone.utc).isoformat(),
+    by_pi[pi] = on_this
+    refunded = round(sum(by_pi.values()), 2)
+    full = refunded >= money.received(b) - 0.005
+    update = {'refund_amount': refunded, 'refunded_by_pi': by_pi, 'refund_at': datetime.now(timezone.utc).isoformat(),
               'refund_source': 'stripe'}
     if full:
         update['payment_status'] = 'refunded'
@@ -324,15 +385,16 @@ async def cleanup_expired_bookings():
 
 
 async def create_checkout_session(booking: dict, amount: float, payment_choice: str,
-                                  return_base: str, expires_ts: int, settings: dict):
+                                  return_base: str, expires_ts: int, settings: dict, cancel_url: str = None):
     """Crea la pagina di pagamento Stripe per una prenotazione e registra la transazione."""
+    what = {'deposit': 'Acconto soggiorno', 'balance': 'Saldo soggiorno'}.get(payment_choice, 'Soggiorno')
     session = await asyncio.to_thread(
         stripe.checkout.Session.create,
         payment_method_types=['card'],
         line_items=[{
             'price_data': {
                 'currency': 'eur',
-                'product_data': {'name': f"Soggiorno presso {settings.get('villa_name', 'Light Blue')} "
+                'product_data': {'name': f"{what} presso {settings.get('villa_name', 'Light Blue')} "
                                          f"({booking['check_in']} → {booking['check_out']})"},
                 'unit_amount': int(round(amount * 100)),
             },
@@ -342,11 +404,11 @@ async def create_checkout_session(booking: dict, amount: float, payment_choice: 
         customer_email=booking['guest_email'],
         expires_at=expires_ts,
         success_url=f"{return_base}/payment/success?session_id={{CHECKOUT_SESSION_ID}}",
-        cancel_url=f"{return_base}/payment/cancel?session_id={{CHECKOUT_SESSION_ID}}",
+        cancel_url=cancel_url or f"{return_base}/payment/cancel?session_id={{CHECKOUT_SESSION_ID}}",
         metadata={'booking_id': booking['id'], 'payment_choice': payment_choice},
         # nome e prenotazione visibili anche nella Dashboard di Stripe, sul pagamento
         payment_intent_data={
-            'description': f"{booking.get('guest_name', '')} · {booking['check_in']} → {booking['check_out']} "
+            'description': f"{what} · {booking.get('guest_name', '')} · {booking['check_in']} → {booking['check_out']} "
                            f"· prenotazione {booking['id']}"[:500],
             'metadata': {'booking_id': booking['id'], 'guest_name': (booking.get('guest_name') or '')[:100]},
         },
@@ -378,6 +440,8 @@ async def create_booking_checkout(payload: BookingCreate, request: Request, back
     pricing = await compute_dual_pricing(payload.check_in, payload.check_out)
     settings = await get_settings()
     deposit_pct = settings.get('deposit_percent', 30.0)
+    if payload.payment_choice not in payment_plan.allowed_choices(settings, payload.check_in, payload.is_refundable, 'instant'):
+        raise HTTPException(400, 'Questo modo di pagamento non è disponibile per le date o la tariffa scelte.')
 
     base_price = pricing['refundable_total'] if payload.is_refundable else pricing['non_refundable_total']
     deposit_amount = round(base_price * deposit_pct / 100.0, 2)
@@ -404,6 +468,7 @@ async def create_booking_checkout(payload: BookingCreate, request: Request, back
         notes=payload.notes,
         consent_newsletter=payload.consent_newsletter,
         terms_accepted_at=datetime.now(timezone.utc).isoformat(),
+        **(payment_plan.deposit_fields(payload.check_in, settings) if payload.payment_choice == 'deposit' else {}),
     )
     await db.bookings.insert_one(booking.model_dump())
 
@@ -469,9 +534,10 @@ async def payment_status(session_id: str):
     tx = await db.payment_transactions.find_one({'session_id': session_id}, {'_id': 0})
     if not tx:
         raise HTTPException(404, 'Transaction not found')
+    kind = (tx.get('metadata') or {}).get('payment_choice', 'full')
     if tx.get('payment_status') == 'paid':
-        return {'payment_status': 'paid', 'status': 'complete', 'booking_id': tx.get('booking_id'),
-                'booking_confirmed': await _booking_confirmed(tx.get('booking_id'))}
+        return {'payment_status': 'paid', 'status': 'complete', 'booking_id': tx.get('booking_id'), 'kind': kind,
+                'booking_confirmed': await _booking_confirmed(tx.get('booking_id'), kind)}
 
     try:
         session = await asyncio.to_thread(stripe.checkout.Session.retrieve, session_id)
@@ -483,16 +549,20 @@ async def payment_status(session_id: str):
     status = _obj_get(session, 'status')
     if paid:
         await _mark_paid(session_id, _obj_get(session, 'payment_intent'))
-        return {'payment_status': 'paid', 'status': status, 'booking_id': tx.get('booking_id'),
-                'booking_confirmed': await _booking_confirmed(tx.get('booking_id'))}
+        return {'payment_status': 'paid', 'status': status, 'booking_id': tx.get('booking_id'), 'kind': kind,
+                'booking_confirmed': await _booking_confirmed(tx.get('booking_id'), kind)}
     await db.payment_transactions.update_one({'session_id': session_id}, {'$set': {'status': status}})
-    return {'payment_status': 'unpaid', 'status': status, 'booking_id': tx.get('booking_id')}
+    return {'payment_status': 'unpaid', 'status': status, 'booking_id': tx.get('booking_id'), 'kind': kind}
 
 
-async def _booking_confirmed(booking_id: str) -> bool:
+async def _booking_confirmed(booking_id: str, kind: str = 'full') -> bool:
     """Per la pagina «pagamento riuscito»: la prenotazione è davvero confermata?
-    (No se l'ospite ha pagato quando era già chiusa: in quel caso non va scritto «confermata».)"""
-    b = await db.bookings.find_one({'id': booking_id}, {'_id': 0, 'status': 1, 'paid_while_closed': 1})
+    (No se l'ospite ha pagato quando era già chiusa: in quel caso non va scritto «confermata».
+    Per il saldo: sì solo se il saldo è stato registrato, non se era inatteso.)"""
+    b = await db.bookings.find_one({'id': booking_id}, {'_id': 0, 'status': 1, 'paid_while_closed': 1,
+                                                        'payment_status': 1})
+    if kind == 'balance':
+        return bool(b) and b.get('status') == 'confirmed' and b.get('payment_status') == 'fully_paid'
     return bool(b) and b.get('status') == 'confirmed' and not b.get('paid_while_closed')
 
 
