@@ -194,9 +194,16 @@ async def send_test(p: PreviewRequest, request: Request, admin=Depends(get_curre
             'reason': None if ok else ('non_attivo' if not status['active'] else 'errore')}
 
 
+# informazioni senza le quali l'ospite riceve messaggi incompleti (le righe vuote spariscono)
+GUEST_INFO = {'checkin_time': 'orario di check-in', 'checkout_time': 'orario di check-out',
+              'entry_instructions': 'come entrare in casa'}
+
+
 @router.get("/admin/messages/status")
 async def messages_status(admin=Depends(get_current_admin)):
-    return {**email_service_status(), 'owner_email': bool(ADMIN_NOTIFY_EMAIL),
+    settings = await get_settings()
+    missing = [label for field, label in GUEST_INFO.items() if not (settings.get(field) or '').strip()]
+    return {**email_service_status(), 'missing_info': missing, 'owner_email': bool(ADMIN_NOTIFY_EMAIL),
             'whatsapp_pending': await W.pending_count()}
 
 

@@ -237,7 +237,7 @@ def test_12_payment_orphan(client, pushes, mongo, fake_stripe, instant):
 def test_13_email_failed(client, pushes, monkeypatch):
     import resend
 
-    def boom(params):
+    def boom(params, options=None):
         if params['to'] != ['notify@example.com']:
             raise RuntimeError('rifiutata')
     monkeypatch.setattr(resend.Emails, 'send', boom)

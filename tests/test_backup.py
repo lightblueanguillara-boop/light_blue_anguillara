@@ -94,7 +94,7 @@ def test_email_backup_with_attachment(client, auth, mongo, sent_emails):
 def test_email_backup_failure_is_recorded(client, auth, mongo, monkeypatch):
     import resend
 
-    def boom(params):
+    def boom(params, options=None):
         raise RuntimeError('resend down')
     monkeypatch.setattr(resend.Emails, 'send', boom)
     r = client.post('/api/admin/backup/email', headers=auth).json()
@@ -132,7 +132,7 @@ def test_scheduled_backup_daily_and_off(client, mongo, sent_emails):
 
 def test_scheduled_backup_retries_after_failure(client, mongo, monkeypatch):
     import resend
-    monkeypatch.setattr(resend.Emails, 'send', lambda p: (_ for _ in ()).throw(RuntimeError('x')))
+    monkeypatch.setattr(resend.Emails, 'send', lambda p, options=None: (_ for _ in ()).throw(RuntimeError('x')))
     assert _run(client, _at(3)) is True                    # tentativo fallito
     assert _run(client, _at(5)) is False                   # dopo 2 ore: ancora no
     assert _run(client, _at(10)) is True                   # dopo 7 ore: riprova (non aspetta una settimana)

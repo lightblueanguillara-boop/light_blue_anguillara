@@ -103,7 +103,7 @@ def fake_stripe(monkeypatch):
 def sent_emails(monkeypatch):
     import resend
     box = []
-    monkeypatch.setattr(resend.Emails, 'send', lambda params: box.append(params) or {'id': 'x'})
+    monkeypatch.setattr(resend.Emails, 'send', lambda params, options=None: box.append(params) or {'id': 'x'})
     return box
 
 

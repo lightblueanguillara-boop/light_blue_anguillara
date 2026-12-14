@@ -473,3 +473,35 @@ def test_refund_cancellation_message(client, auth, mongo, monkeypatch, instant, 
     assert wait_for(lambda: any(m['subject'] == 'Prenotazione cancellata' for m in sent_emails))
     mail = next(m for m in sent_emails if m['subject'] == 'Prenotazione cancellata')
     assert 'Ti abbiamo rimborsato € 200,00' in mail['text']
+
+
+# ------------------------------------------------------------------ intoppi passeggeri e informazioni mancanti
+@pytest.mark.parametrize('code,tries,status', [(429, 3, 'inviata'), (500, 3, 'inviata'), (422, 1, 'errore')])
+def test_temporary_errors_are_retried(client, auth, mongo, monkeypatch, code, tries, status):
+    import email_helpers
+    import resend
+    from resend.exceptions import ResendError
+    monkeypatch.setattr(email_helpers, 'RETRY_DELAYS', (0, 0))
+    calls = []
+
+    def flaky(params, options=None):
+        if params['to'] != ['anna@example.com']:
+            return {'id': 'altro'}
+        calls.append(options['idempotency_key'])
+        if len(calls) < 3:
+            raise ResendError(code=code, message='x', error_type='x', suggested_action='')
+        return {'id': 'ok'}
+    monkeypatch.setattr(resend.Emails, 'send', flaky)
+    _manual(client, auth, guest_email='anna@example.com')
+    recs = list(mongo.email_outbox.find({'key': 'prenotazione_confermata'}))
+    assert len(recs) == 1 and recs[0]['status'] == status
+    assert len(calls) == tries and len(set(calls)) == 1      # stessa chiave: mai un doppione
+
+
+def test_status_lists_missing_guest_info(client, auth):
+    get = lambda: client.get('/api/admin/messages/status', headers=auth).json()['missing_info']
+    client.put('/api/admin/settings', headers=auth, json={'checkin_time': '', 'checkout_time': '10:00',
+                                                         'entry_instructions': ' '})
+    assert get() == ['orario di check-in', 'come entrare in casa']
+    client.put('/api/admin/settings', headers=auth, json={'checkin_time': '15:00', 'entry_instructions': 'Codice'})
+    assert get() == []

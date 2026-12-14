@@ -78,6 +78,31 @@ async def _block_reason(to_email: str):
     return None
 
 
+RETRY_DELAYS = (2, 6)   # secondi di attesa prima del secondo e del terzo tentativo
+
+
+def _is_temporary(e: Exception) -> bool:
+    """Intoppi passeggeri (rete, servizio giù, troppe email nello stesso secondo): ha senso riprovare."""
+    try:
+        code = int(getattr(e, 'code', 0) or 0)
+    except (TypeError, ValueError):
+        return False
+    return code == 429 or code >= 500
+
+
+async def _deliver(params: dict, send_id: str):
+    """Consegna a Resend, riprovando sugli intoppi passeggeri. La chiave di idempotenza evita i doppioni
+    se il primo tentativo era in realtà arrivato."""
+    for delay in (*RETRY_DELAYS, None):
+        try:
+            return await asyncio.to_thread(resend.Emails.send, params, {'idempotency_key': send_id})
+        except Exception as e:
+            if delay is None or not _is_temporary(e):
+                raise
+            logging.info(f'Email: intoppo passeggero ({type(e).__name__}), riprovo tra {delay} s')
+            await asyncio.sleep(delay)
+
+
 async def send_email_async(to_email: str, subject: str, html_body: str, headers: Optional[dict] = None,
                            ref_url: Optional[str] = None, attachments: Optional[list] = None, *,
                            text: Optional[str] = None, key: Optional[str] = None, booking_id: Optional[str] = None,
@@ -111,7 +136,7 @@ async def send_email_async(to_email: str, subject: str, html_body: str, headers:
                 params['headers'] = headers
             if attachments:
                 params['attachments'] = attachments
-            result = await asyncio.to_thread(resend.Emails.send, params)
+            result = await _deliver(params, record['id'])
             record.update(status='inviata', sent_at=datetime.now(timezone.utc).isoformat(),
                           provider_id=(result or {}).get('id') if isinstance(result, dict) else getattr(result, 'id', None))
             ok = True
