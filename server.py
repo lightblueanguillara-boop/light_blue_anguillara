@@ -88,7 +88,9 @@ async def security_headers(request: Request, call_next):
     response.headers.setdefault('Referrer-Policy', 'strict-origin-when-cross-origin')
     response.headers.setdefault('Strict-Transport-Security', 'max-age=31536000; includeSubDomains')
     # Il server (api.…) non deve mai comparire su Google: è solo il "motore" del sito
-    response.headers.setdefault('X-Robots-Tag', 'noindex, nofollow')
+    # (tranne logo e anteprima: Google li mostra accanto al nome del sito)
+    if not request.url.path.startswith('/api/brand/'):
+        response.headers.setdefault('X-Robots-Tag', 'noindex, nofollow')
     if request.url.path.startswith('/api/admin'):
         response.headers.setdefault('Cache-Control', 'no-store')
     return response
@@ -133,6 +135,11 @@ async def on_startup():
         await messaging.seed()      # crea i modelli dei messaggi mancanti, non tocca quelli modificati
     except Exception:
         logger.exception('Preparazione dei messaggi non riuscita')
+    try:
+        from gallery_alt import seed_alt
+        await seed_alt()
+    except Exception:
+        logger.exception('Descrizioni delle foto non preparate')
     asyncio.create_task(_ical_scheduler_loop())
     asyncio.create_task(_cleanup_scheduler_loop())
 

@@ -65,6 +65,14 @@ async def villa_info():
         'legal_owner_tax_id': s.get('legal_owner_tax_id', ''),
         'legal_owner_address': s.get('legal_owner_address', ''),
         'tourist_tax_note': s.get('tourist_tax_note', ''),
+        'checkin_time': s.get('checkin_time', ''),
+        'checkout_time': s.get('checkout_time', ''),
+        'seo': {
+            'title': s.get('seo_title') or '',
+            'description': s.get('seo_description') or '',
+            'google_code': s.get('seo_google_code') or '',
+            'faq': s.get('seo_faq') or [],
+        },
     }
 
 @router.get("/gallery", response_model=List[GalleryImage])

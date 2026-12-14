@@ -251,6 +251,33 @@ class SeasonalRate(BaseModel):
             raise ValueError(f'Nel periodo «{self.name}» la fine è prima dell\'inizio')
         return self
 
+# Domande frequenti iniziali: solo fatti già scritti sul sito. Il proprietario le cambia dal pannello.
+DEFAULT_FAQ = [
+    {'q': 'Dove si trova Light Blue?',
+     'a': 'Nel centro storico di Anguillara Sabazia, in provincia di Roma, sulla riva del Lago di Bracciano. Il lungolago e le spiagge si raggiungono a piedi in pochi passi.'},
+    {'q': 'Quante persone può ospitare la casa?',
+     'a': 'Fino a 4 ospiti: una camera matrimoniale e un divano letto da una piazza e mezza nel salotto con cucina. Il bagno è uno, con box doccia.'},
+    {'q': 'Dalla casa si vede il lago?',
+     'a': 'Sì, la camera matrimoniale ha la vista sul Lago di Bracciano.'},
+    {'q': 'Quali servizi ci sono in casa?',
+     'a': 'Wi-Fi, aria condizionata e cucina.'},
+    {'q': 'Si può arrivare da Roma senza auto?',
+     'a': 'Sì. Si prende il treno regionale della linea FL3 fino alla stazione di Anguillara e poi il bus per il centro. Conviene controllare gli orari su Trenitalia prima di partire.'},
+    {'q': 'Come si prenota?',
+     'a': 'Dalla pagina Prenota di questo sito: scegli le date, vedi subito il prezzo e invii la prenotazione direttamente a noi.'},
+]
+
+
+class FaqItem(BaseModel):
+    q: str = Field(min_length=3, max_length=160)
+    a: str = Field(min_length=2, max_length=900)
+
+    @field_validator('q', 'a', mode='before')
+    @classmethod
+    def _strip(cls, v):
+        return v.strip() if isinstance(v, str) else v
+
+
 class VillaSettings(BaseModel):
     id: str = 'global'
     default_price_per_night: float = 120.0
@@ -306,6 +333,11 @@ class VillaSettings(BaseModel):
     checkout_instructions: str = ''
     balance_payment_method: str = ''
     review_url: str = ''
+    # --- Google e motori di ricerca (pagina «Google e SEO» del pannello). Titolo e descrizione vuoti = testo automatico ---
+    seo_title: str = ''
+    seo_description: str = ''
+    seo_google_code: str = ''              # codice di verifica di Google Search Console
+    seo_faq: list = Field(default_factory=lambda: [dict(x) for x in DEFAULT_FAQ])
     # --- Messaggi ---
     message_signature: str = 'Light Blue Anguillara'
     email_reply_to: str = ''
@@ -372,6 +404,28 @@ class SettingsUpdate(BaseModel):
     whatsapp_open_with: Optional[Literal['auto', 'app', 'web']] = None
     owner_whatsapp: Optional[str] = Field(default=None, max_length=40)
     reminders: Optional[dict] = None
+    seo_title: Optional[str] = Field(default=None, max_length=90)
+    seo_description: Optional[str] = Field(default=None, max_length=300)
+    seo_google_code: Optional[str] = Field(default=None, max_length=300)
+    seo_faq: Optional[List[FaqItem]] = Field(default=None, max_length=20)
+
+    @field_validator('seo_title', 'seo_description')
+    @classmethod
+    def _one_line(cls, v):
+        return ' '.join(v.split()) if v else v
+
+    @field_validator('seo_google_code')
+    @classmethod
+    def _google_code(cls, v):
+        """Accetta il solo codice oppure l'intero tag <meta ... content="..."> copiato da Google."""
+        if not v or not v.strip():
+            return ''
+        import re as _re
+        m = _re.search(r'content=["\']([^"\']+)["\']', v)
+        code = (m.group(1) if m else v).strip()
+        if not _re.fullmatch(r'[A-Za-z0-9_-]{10,100}', code):
+            raise ValueError('Codice di verifica di Google non valido')
+        return code
 
     @field_validator('email_reply_to', 'villa_email')
     @classmethod
@@ -419,6 +473,7 @@ class GalleryImage(BaseModel):
     url: str
     public_id: str
     caption: Optional[str] = ""
+    alt: Optional[str] = ""      # cosa si vede nella foto: per Google e per chi non vede le immagini
     category: Literal['gallery', 'home', 'rooms', 'general'] = 'general'
     order: int = 0
     created_at: str = Field(default_factory=lambda: datetime.now(timezone.utc).isoformat())
@@ -426,6 +481,7 @@ class GalleryImage(BaseModel):
 # Usato da operations.py per aggiornare i metadati di un'immagine
 class GalleryImageUpdate(BaseModel):
     caption: Optional[str] = None
+    alt: Optional[str] = Field(default=None, max_length=200)
     category: Optional[Literal['gallery', 'home', 'rooms', 'general']] = None
     order: Optional[int] = None
 
