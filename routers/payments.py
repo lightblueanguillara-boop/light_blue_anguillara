@@ -192,7 +192,18 @@ async def _record_payment_on_closed(booking: dict, payment: dict, tx: dict) -> N
 
 
 async def _expire_session(session_id: str) -> str:
-    """Chiude la pagina di pagamento Stripe. Ritorna lo stato finale ('expired', 'complete', ...)."""
+    """Chiude la pagina di pagamento Stripe. Ritorna lo stato finale ('expired', 'complete', ...).
+
+    Prima la segna come «chiusa da noi»: l'avviso di Stripe (checkout.session.expired) può arrivare in pochi
+    millisecondi, prima che il nuovo link sia registrato, e non deve far scadere la prenotazione."""
+    await db.payment_transactions.update_one({'session_id': session_id}, {'$set': {'closed_by_us': True}})
+    status = await _close_on_stripe(session_id)
+    if status != 'expired':      # non chiusa da noi: se scadrà da sola, l'avviso vale
+        await db.payment_transactions.update_one({'session_id': session_id}, {'$unset': {'closed_by_us': ''}})
+    return status
+
+
+async def _close_on_stripe(session_id: str) -> str:
     try:
         s = await asyncio.to_thread(stripe.checkout.Session.expire, session_id)
         return _obj_get(s, 'status') or 'expired'
@@ -593,7 +604,10 @@ async def stripe_webhook(request: Request):
             tx = await db.payment_transactions.find_one({'session_id': _obj_get(data, 'id')}, {'_id': 0})
             # solo se è l'ultimo link: un link vecchio, sostituito da uno nuovo, non deve chiudere la prenotazione
             current = await latest_tx(tx['booking_id']) if tx else None
-            if tx and current and current['session_id'] == tx['session_id']:
+            if tx and tx.get('closed_by_us'):
+                # chiusa dal sito (nuovo link, rifiuto, annullo...): chi l'ha chiusa aggiorna già la prenotazione
+                await db.payment_transactions.update_one({'session_id': tx['session_id']}, {'$set': {'status': 'expired'}})
+            elif tx and current and current['session_id'] == tx['session_id']:
                 from routers.booking_requests import expire_awaiting_payment
                 await expire_awaiting_payment(tx['booking_id'])
                 await db.bookings.delete_one({

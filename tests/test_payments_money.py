@@ -105,6 +105,41 @@ def test_old_link_expiry_webhook_does_not_close_booking(client, auth, mongo, fak
     assert mongo.bookings.find_one({'id': bid})['status'] == 'awaiting_payment'
 
 
+@pytest.mark.parametrize('action', ['new-payment-link', 'reject'])
+def test_expiry_webhook_arriving_during_our_own_close(client, auth, mongo, fake_stripe, monkeypatch, sent_emails, action):
+    """Stripe avvisa della chiusura in pochi millisecondi, prima che il nuovo link sia registrato: con lo Stripe vero
+    la prenotazione risultava scaduta e l'ospite riceveva «pagamento scaduto»."""
+    import asyncio
+    import routers.payments as p
+    bid = _approved(client, auth, mongo)
+    real = p._close_on_stripe
+
+    class Req:
+        headers = {}
+
+        async def body(self):
+            return b'{}'
+
+    async def close_then_webhook(sid):
+        status = await real(sid)
+        _webhook_event(monkeypatch, 'checkout.session.expired', {'id': sid})
+        await p.stripe_webhook(Req())
+        await asyncio.sleep(0.05)
+        return status
+    monkeypatch.setattr(p, '_close_on_stripe', close_then_webhook)
+    assert client.post(f'/api/admin/bookings/{bid}/{action}', headers=auth, json={}).status_code == 200
+    assert mongo.bookings.find_one({'id': bid})['status'] == ('awaiting_payment' if action == 'new-payment-link' else 'rejected')
+    assert not mongo.email_outbox.find_one({'booking_id': bid, 'key': 'pagamento_scaduto'})
+
+
+def test_natural_expiry_still_closes_booking(client, auth, mongo, fake_stripe, monkeypatch):
+    bid = _approved(client, auth, mongo)
+    sid = mongo.payment_transactions.find_one({'booking_id': bid})['session_id']
+    _webhook_event(monkeypatch, 'checkout.session.expired', {'id': sid})
+    assert client.post('/api/webhook/stripe', content=b'{}', headers=HOOK).status_code == 200
+    assert mongo.bookings.find_one({'id': bid})['status'] == 'expired'
+
+
 @pytest.mark.parametrize('setup', ['request', 'paid', 'never_approved', 'dates_taken'])
 def test_new_link_refused(client, auth, mongo, fake_stripe, setup):
     if setup == 'request':
