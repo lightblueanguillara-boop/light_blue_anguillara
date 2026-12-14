@@ -38,6 +38,12 @@ async def health():
     return {"status": "ok"}
 
 
+def _vat_only(value: str) -> str:
+    """La partita IVA va pubblicata per legge; il codice fiscale di una persona no, quindi non esce mai dal pannello."""
+    digits = re.sub(r'^IT|\s+', '', (value or '').strip().upper())
+    return digits if re.fullmatch(r'\d{11}', digits) else ''
+
+
 @router.get("/villa/info")
 async def villa_info():
     s = await get_settings()
@@ -48,6 +54,7 @@ async def villa_info():
         'email': s.get('villa_email'),
         'description': s.get('villa_description'),
         'cir': s.get('villa_cir', ''),
+        'cir_regional': s.get('villa_cir_regional', ''),
         'lake': s.get('villa_lake', 'Lago di Bracciano'),
         'default_price_per_night': s.get('default_price_per_night'),
         'deposit_percent': s.get('deposit_percent'),
@@ -62,7 +69,7 @@ async def villa_info():
         'request_hold_hours': s.get('request_hold_hours', 24),
         'payment_link_hours': s.get('payment_link_hours', 24),
         'legal_owner_name': s.get('legal_owner_name', ''),
-        'legal_owner_tax_id': s.get('legal_owner_tax_id', ''),
+        'legal_owner_tax_id': _vat_only(s.get('legal_owner_tax_id', '')),
         'legal_owner_address': s.get('legal_owner_address', ''),
         'tourist_tax_note': s.get('tourist_tax_note', ''),
         'checkin_time': s.get('checkin_time', ''),

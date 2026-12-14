@@ -133,3 +133,8 @@ async def _cleanup(now: datetime) -> None:
     await db.email_outbox.delete_many({'created_at': {'$lt': (now - timedelta(days=400)).isoformat()}})
     await db.whatsapp_queue.delete_many({'status': {'$ne': whatsapp_queue.PENDING},
                                          'updated_at': {'$lt': (now - timedelta(days=180)).isoformat()}})
+    # messaggi del modulo contatti: 24 mesi dall'ultimo scambio, come scritto nell'Informativa privacy
+    limit = (now - timedelta(days=731)).isoformat()
+    await db.contact_messages.delete_many({'created_at': {'$lt': limit},
+                                           '$or': [{'updated_at': {'$exists': False}}, {'updated_at': None},
+                                                   {'updated_at': {'$lt': limit}}]})

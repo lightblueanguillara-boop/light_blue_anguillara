@@ -319,7 +319,8 @@ def _linkify(escaped_line: str) -> str:
 def _footer_lines(settings: dict) -> list:
     email = settings.get('villa_email') or ''
     lines = [settings.get('message_signature') or DEFAULT_SIGNATURE, settings.get('villa_address') or '',
-             f"CIN {settings['villa_cir']}" if settings.get('villa_cir') else '', _clean_phone(settings),
+             ' · '.join(f'{k} {settings[f]}' for k, f in (('CIN', 'villa_cir'), ('CIR', 'villa_cir_regional')) if settings.get(f)),
+             _clean_phone(settings),
              '' if is_placeholder_email(email) else email]
     return [x for x in lines if x]
 
