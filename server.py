@@ -28,6 +28,7 @@ from routers.brand import router as brand_router  # noqa: E402
 from routers.resend_webhook import router as resend_webhook_router  # noqa: E402
 from routers.reviews import router as reviews_router  # noqa: E402
 from routers.balance import router as balance_router  # noqa: E402
+from routers.questionnaire import router as questionnaire_router  # noqa: E402  (temporaneo)
 from notifications import run_scheduled  # noqa: E402
 from backup import run_scheduled_backup  # noqa: E402
 import guest_reminders  # noqa: E402
@@ -66,6 +67,7 @@ api_router.include_router(brand_router)
 api_router.include_router(resend_webhook_router)
 api_router.include_router(reviews_router)
 api_router.include_router(balance_router)
+api_router.include_router(questionnaire_router)
 api_router.include_router(admin_router)
 app.include_router(api_router)
 
