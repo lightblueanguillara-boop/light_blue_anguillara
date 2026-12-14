@@ -20,8 +20,8 @@ import reviews
 import short_links
 import whatsapp_queue
 from calendar_event import build_ics, google_calendar_link
-from db import db, get_settings, ADMIN_NOTIFY_EMAIL, FRONTEND_URL
-from email_helpers import _eur, is_placeholder_email, send_email_async
+from db import db, get_settings, FRONTEND_URL
+from email_helpers import _eur, is_placeholder_email, owner_email, send_email_async
 
 ROME = ZoneInfo('Europe/Rome')
 GIORNI = ['lunedì', 'martedì', 'mercoledì', 'giovedì', 'venerdì', 'sabato', 'domenica']
@@ -406,7 +406,7 @@ async def owner_alert_html(subject: str, inner_html: str) -> str:
 
 
 def guest_reply_to(settings: dict) -> str:
-    for candidate in (settings.get('email_reply_to'), settings.get('villa_email'), ADMIN_NOTIFY_EMAIL):
+    for candidate in (settings.get('email_reply_to'), owner_email(settings)):
         if candidate and not is_placeholder_email(candidate):
             return candidate.strip()
     return ''
@@ -504,10 +504,12 @@ async def invia(key: str, booking: dict, extra: dict = None, *, settings: dict =
 async def notify_owner(key: str, variables: dict, *, booking: dict = None, settings: dict = None,
                        reply_to: str = None):
     """Email al proprietario (se il modello è attivo e l'indirizzo è configurato). Mai bloccante."""
-    if not ADMIN_NOTIFY_EMAIL:
-        return None
     try:
-        return await send_template_email(key, ADMIN_NOTIFY_EMAIL, variables, settings=settings, booking=booking,
+        settings = settings or await get_settings()
+        to = owner_email(settings)
+        if not to:
+            return None
+        return await send_template_email(key, to, variables, settings=settings, booking=booking,
                                          reply_to=reply_to or '')
     except Exception:
         logging.exception(f'Email al proprietario {key} non registrata')

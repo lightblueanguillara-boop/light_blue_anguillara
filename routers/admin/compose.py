@@ -18,8 +18,8 @@ import message_templates as T
 import messaging
 import short_links
 from auth import get_current_admin, newsletter_token
-from db import db, get_settings, ADMIN_NOTIFY_EMAIL, FRONTEND_URL
-from email_helpers import BLOCK_REASONS, is_placeholder_email, send_email_async
+from db import db, get_settings, FRONTEND_URL
+from email_helpers import BLOCK_REASONS, is_placeholder_email, owner_email, send_email_async
 from ratelimit import rate_limit
 
 router = APIRouter()
@@ -177,12 +177,13 @@ async def preview(d: PreviewDraft, admin=Depends(get_current_admin)):
 async def send_test(d: PreviewDraft, request: Request, admin=Depends(get_current_admin)):
     """«Mandala a me per prova»: arriva al proprietario, identica (con [Prova] nell'oggetto)."""
     rate_limit(request, 'compose-test', 20, 3600)
-    if not ADMIN_NOTIFY_EMAIL:
-        raise HTTPException(400, "Manca l'email del proprietario (ADMIN_NOTIFY_EMAIL)")
+    to = owner_email(await get_settings())
+    if not to:
+        raise HTTPException(400, "Manca l'email del proprietario: scrivila in Impostazioni, «Email generale»")
     subject, html_body, text = await _preview_parts(d)
-    rec = await send_email_async(ADMIN_NOTIFY_EMAIL, f'[Prova] {subject}', html_body, text=text,
+    rec = await send_email_async(to, f'[Prova] {subject}', html_body, text=text,
                                  key=f"prova:{d.key or 'libero'}", details=True)
-    return {'ok': rec['status'] == 'inviata', 'to': ADMIN_NOTIFY_EMAIL,
+    return {'ok': rec['status'] == 'inviata', 'to': to,
             'reason': None if rec['status'] == 'inviata' else _reason(rec)}
 
 

@@ -41,6 +41,14 @@ def is_placeholder_email(email: Optional[str]) -> bool:
     return not e or e == 'manual@booking.com' or e.endswith('@lightblue-anguillara.it')
 
 
+def owner_email(settings: Optional[dict]) -> str:
+    """Dove arrivano TUTTI gli avvisi al proprietario (richieste, pagamenti, prove, backup): l'«Email generale»
+    delle Impostazioni. ADMIN_NOTIFY_EMAIL resta solo come riserva, se quella manca o è un segnaposto."""
+    import db
+    general = ((settings or {}).get('villa_email') or '').strip()
+    return general if '@' in general and not is_placeholder_email(general) else db.ADMIN_NOTIFY_EMAIL
+
+
 def _base_address(email: str) -> str:
     """nome+etichetta@dominio -> nome@dominio (per l'elenco degli indirizzi ammessi in prova)."""
     e = (email or '').strip().lower()
@@ -114,7 +122,7 @@ async def send_email_async(to_email: str, subject: str, html_body: str, headers:
     Con details=True ritorna il record registrato (stato, motivo) invece di True/False.
     """
     import uuid
-    from db import db, ADMIN_NOTIFY_EMAIL
+    from db import db, get_settings
     record = {
         'id': uuid.uuid4().hex, 'to': to_email, 'subject': subject, 'key': key, 'booking_id': booking_id,
         'message_id': message_id, 'reply_to': reply_to, 'text': text, 'html': html_body,
@@ -144,7 +152,7 @@ async def send_email_async(to_email: str, subject: str, html_body: str, headers:
         # nei log solo il tipo di errore e il modello: mai indirizzi o contenuti
         logging.warning(f"Email {key or subject[:30]!r} non inviata: {type(e).__name__}")
         record.update(status='errore', reason='errore', error=type(e).__name__)
-        if to_email and to_email.lower() != (ADMIN_NOTIFY_EMAIL or '').lower():
+        if to_email and to_email.lower() != owner_email(await get_settings()).lower():
             from notifications import notify   # import locale: evita import circolari
             await notify('email_failed', to=to_email, subject=subject, url=ref_url, tag=f'{to_email}:{subject}')
     try:

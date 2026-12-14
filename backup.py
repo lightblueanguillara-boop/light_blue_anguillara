@@ -3,7 +3,7 @@
 - Il file è un JSON compresso (.json.gz) con tutte le raccolte, nel formato esteso di MongoDB
   (conserva date, numeri e immagini del logo esattamente come sono).
 - Si scarica dal pannello (Impostazioni → Backup dei dati) e parte in automatico per email
-  all'indirizzo del proprietario (ADMIN_NOTIFY_EMAIL), ogni settimana o ogni giorno, alle 3 di notte:
+  al proprietario («Email generale» delle Impostazioni), ogni settimana o ogni giorno, alle 3 di notte:
   così una copia dei dati sta sempre fuori da Railway.
 - Si ripristina con:  python scripts/restore_backup.py <file> --mongo-url ... --db ...
 """
@@ -17,7 +17,7 @@ from zoneinfo import ZoneInfo
 from bson import json_util
 
 from backup_format import FORMAT, VERSION, read_backup  # noqa: F401  (read_backup riesportata)
-from db import db, get_settings, ADMIN_NOTIFY_EMAIL
+from db import db, get_settings
 
 # coda temporanea delle notifiche notturne: non serve ripristinarla
 EXCLUDED = {'push_outbox'}
@@ -72,10 +72,11 @@ def _summary_html(meta: dict, size: int, attached: bool) -> str:
 
 async def email_backup(at: datetime | None = None) -> dict:
     """Crea il backup e lo invia al proprietario. Registra l'esito nelle impostazioni."""
-    from email_helpers import send_email_async   # import locale: evita import circolari
+    from email_helpers import owner_email, send_email_async   # import locale: evita import circolari
     now = (at or datetime.now(timezone.utc)).isoformat()
-    if not ADMIN_NOTIFY_EMAIL:
-        result = {'ok': False, 'error': "Manca l'email del proprietario (ADMIN_NOTIFY_EMAIL)"}
+    to = owner_email(await get_settings())
+    if not to:
+        result = {'ok': False, 'error': "Manca l'email del proprietario: scrivila in Impostazioni, «Email generale»"}
     else:
         try:
             data, meta = await build_backup()
@@ -84,7 +85,7 @@ async def email_backup(at: datetime | None = None) -> dict:
                             'content_type': 'application/gzip'}] if attached else None
             import messaging   # import locale: evita import circolari
             subject = '[Light Blue] Backup dei dati'
-            ok = await send_email_async(ADMIN_NOTIFY_EMAIL, subject,
+            ok = await send_email_async(to, subject,
                                         await messaging.owner_alert_html(subject, _summary_html(meta, len(data), attached)),
                                         attachments=attachments, key='gestore:backup')
             result = {'ok': ok, 'size': len(data), 'error': None if ok else "Invio dell'email non riuscito"}
@@ -100,9 +101,10 @@ async def email_backup(at: datetime | None = None) -> dict:
 
 async def run_scheduled_backup(now: datetime | None = None) -> bool:
     """Chiamata ogni 5 minuti: invia il backup quando è il momento. Ritorna True se l'ha inviato."""
+    from email_helpers import owner_email   # import locale: evita import circolari
     settings = await get_settings()
     every = FREQUENCIES.get(settings.get('backup_email_frequency', 'weekly'))
-    if not every or not ADMIN_NOTIFY_EMAIL:
+    if not every or not owner_email(settings):
         return False
     now = now or datetime.now(timezone.utc)
     if now.astimezone(ROME).time() < SEND_AFTER:

@@ -13,8 +13,8 @@ import short_links
 import whatsapp_queue as W
 from auth import get_current_admin
 from calendar_event import build_ics
-from db import db, get_settings, ADMIN_NOTIFY_EMAIL
-from email_helpers import email_service_status, send_email_async
+from db import db, get_settings
+from email_helpers import email_service_status, owner_email, send_email_async
 from ratelimit import rate_limit
 
 router = APIRouter()
@@ -185,12 +185,13 @@ async def send_test(p: PreviewRequest, request: Request, admin=Depends(get_curre
             raise HTTPException(400, 'Imposta il tuo numero WhatsApp nelle impostazioni dei messaggi')
         return {'link': W.whatsapp_link(phone, out['text'], settings.get('whatsapp_open_with', 'auto')),
                 'text': out['text']}
-    if not ADMIN_NOTIFY_EMAIL:
-        raise HTTPException(400, "Manca l'email del proprietario (ADMIN_NOTIFY_EMAIL)")
-    ok = await send_email_async(ADMIN_NOTIFY_EMAIL, f"[Prova] {out['subject']}", out['html'],
+    to = owner_email(await get_settings())
+    if not to:
+        raise HTTPException(400, "Manca l'email del proprietario: scrivila in Impostazioni, «Email generale»")
+    ok = await send_email_async(to, f"[Prova] {out['subject']}", out['html'],
                                 attachments=out['_attachments'] or None, text=out['text'], key=f'prova:{p.key}')
     status = email_service_status()
-    return {'ok': ok, 'to': ADMIN_NOTIFY_EMAIL,
+    return {'ok': ok, 'to': to,
             'reason': None if ok else ('non_attivo' if not status['active'] else 'errore')}
 
 
@@ -203,7 +204,7 @@ GUEST_INFO = {'checkin_time': 'orario di check-in', 'checkout_time': 'orario di 
 async def messages_status(admin=Depends(get_current_admin)):
     settings = await get_settings()
     missing = [label for field, label in GUEST_INFO.items() if not (settings.get(field) or '').strip()]
-    return {**email_service_status(), 'missing_info': missing, 'owner_email': bool(ADMIN_NOTIFY_EMAIL),
+    return {**email_service_status(), 'missing_info': missing, 'owner_email': bool(owner_email(settings)),
             'whatsapp_pending': await W.pending_count()}
 
 

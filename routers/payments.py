@@ -9,8 +9,8 @@ from typing import Optional
 import stripe
 from fastapi import APIRouter, HTTPException, Request, BackgroundTasks
 
-from db import db, get_settings, STRIPE_API_KEY, STRIPE_WEBHOOK_SECRET, ADMIN_NOTIFY_EMAIL, FRONTEND_URL
-from email_helpers import _eur, send_email_async
+from db import db, get_settings, STRIPE_API_KEY, STRIPE_WEBHOOK_SECRET, FRONTEND_URL
+from email_helpers import _eur, owner_email, send_email_async
 import messaging
 import money
 import payment_plan
@@ -103,9 +103,10 @@ async def _mark_paid(session_id: str, payment_intent: Optional[str]):
         # Non dovrebbe più succedere, ma se succede il gestore DEVE saperlo subito.
         logging.critical(f"Pagamento incassato ma prenotazione {tx['booking_id']} assente (sessione {session_id})")
         await notify('payment_orphan', amount=tx.get('amount'), tag=session_id)
-        if ADMIN_NOTIFY_EMAIL:
+        owner = owner_email(await get_settings())
+        if owner:
             subject = '[Light Blue] ATTENZIONE: pagamento senza prenotazione'
-            asyncio.create_task(send_email_async(ADMIN_NOTIFY_EMAIL, subject, await messaging.owner_alert_html(
+            asyncio.create_task(send_email_async(owner, subject, await messaging.owner_alert_html(
                 subject,
                 f"<p>Stripe ha incassato la sessione <b>{session_id}</b> ma la prenotazione "
                 f"<b>{tx['booking_id']}</b> non esiste più. Verifica su Stripe e contatta l'ospite.</p>"),
@@ -177,9 +178,10 @@ async def _record_payment_on_closed(booking: dict, payment: dict, tx: dict) -> N
     await db.bookings.update_one({'id': booking['id']}, {'$set': {**payment, 'paid_while_closed': True}})
     logging.critical(f"Pagamento ricevuto su prenotazione chiusa {booking['id']} (stato {booking.get('status')})")
     await notify('payment_on_closed', booking=booking, amount=tx.get('amount'))
-    if ADMIN_NOTIFY_EMAIL:
+    owner = owner_email(await get_settings())
+    if owner:
         subject = '[Light Blue] ATTENZIONE: pagamento su prenotazione chiusa'
-        asyncio.create_task(send_email_async(ADMIN_NOTIFY_EMAIL, subject, await messaging.owner_alert_html(
+        asyncio.create_task(send_email_async(owner, subject, await messaging.owner_alert_html(
             subject,
             f"<p>{html.escape(booking.get('guest_name') or 'Un ospite')} ha pagato <b>{tx.get('amount')} €</b> "
             f"per il soggiorno dal {booking.get('check_in')} al {booking.get('check_out')}, ma la prenotazione "
@@ -275,9 +277,10 @@ async def _booking_by_payment_intent(pi: Optional[str]) -> Optional[dict]:
 def _alert_owner(subject: str, body_html: str, key: str) -> None:
     """Email urgente al proprietario, in sottofondo."""
     async def _send():
-        await send_email_async(ADMIN_NOTIFY_EMAIL, subject, await messaging.owner_alert_html(subject, body_html), key=key)
-    if ADMIN_NOTIFY_EMAIL:
-        asyncio.create_task(_send())
+        owner = owner_email(await get_settings())
+        if owner:
+            await send_email_async(owner, subject, await messaging.owner_alert_html(subject, body_html), key=key)
+    asyncio.create_task(_send())
 
 
 async def _sync_refund(charge) -> None:

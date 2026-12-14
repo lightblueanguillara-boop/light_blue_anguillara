@@ -505,3 +505,18 @@ def test_status_lists_missing_guest_info(client, auth):
     assert get() == ['orario di check-in', 'come entrare in casa']
     client.put('/api/admin/settings', headers=auth, json={'checkin_time': '15:00', 'entry_instructions': 'Codice'})
     assert get() == []
+
+
+def test_owner_alerts_follow_general_email(client, auth, mongo, sent_emails):
+    """Avvisi, prove e backup vanno all'«Email generale»; senza, alla riserva ADMIN_NOTIFY_EMAIL."""
+    prova = lambda: client.post('/api/admin/messages/test', headers=auth, json={
+        'key': 'richiesta_ricevuta', 'channel': 'email', 'subject': 'x', 'body': 'Ciao {nome}'}).json()['to']
+    assert prova() == 'notify@example.com'                            # segnaposto: si usa la riserva
+    assert client.put('/api/admin/settings', headers=auth, json={'villa_email': 'sbagliata'}).status_code == 422
+    client.put('/api/admin/settings', headers=auth, json={'villa_email': ' casa@example.com '})
+    assert prova() == 'casa@example.com'
+    client.post('/api/contact', json={'name': 'Elena', 'email': 'elena@example.com', 'message': 'Buongiorno, info?',
+                                      'privacy_accepted': True})
+    assert client.post('/api/admin/backup/email', headers=auth).status_code == 200
+    assert wait_for(lambda: len([m for m in sent_emails if m['to'] == ['casa@example.com']]) == 3)
+    assert not [m for m in sent_emails[1:] if m['to'] == ['notify@example.com']]

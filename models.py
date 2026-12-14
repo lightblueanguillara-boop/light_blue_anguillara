@@ -373,15 +373,16 @@ class SettingsUpdate(BaseModel):
     owner_whatsapp: Optional[str] = Field(default=None, max_length=40)
     reminders: Optional[dict] = None
 
-    @field_validator('email_reply_to')
+    @field_validator('email_reply_to', 'villa_email')
     @classmethod
-    def _reply_to(cls, v):
+    def _valid_address(cls, v):
+        v = v.strip() if v else v
         if v:
             from email_validator import validate_email, EmailNotValidError
             try:
                 validate_email(v, check_deliverability=False)
             except EmailNotValidError:
-                raise ValueError("Indirizzo per le risposte non valido")
+                raise ValueError("Indirizzo email non valido")
         return v
 
     @field_validator('reminders')
