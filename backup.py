@@ -19,8 +19,8 @@ from bson import json_util
 from backup_format import FORMAT, VERSION, read_backup  # noqa: F401  (read_backup riesportata)
 from db import db, get_settings
 
-# coda delle notifiche notturne e questionario del proprietario: temporanei, non serve ripristinarli
-EXCLUDED = {'push_outbox', 'questionnaire'}
+# coda delle notifiche notturne: temporanea, non serve ripristinarla
+EXCLUDED = {'push_outbox'}
 # oltre questa dimensione l'email parte senza allegato (limite Resend: 40 MB)
 MAX_EMAIL_BYTES = 30 * 1024 * 1024
 SEND_AFTER = time(3, 0)                       # ora italiana
