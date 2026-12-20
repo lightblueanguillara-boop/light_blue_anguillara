@@ -10,7 +10,8 @@ Tipi di notifica (decisi con il proprietario):
                            15 pagamento su prenotazione chiusa (cancellata/rifiutata/scaduta)
                            17 pagamento contestato (chargeback), 18 contestazione chiusa,
                            19 rimborso fatto dalla Dashboard di Stripe, 20 rimborso non riuscito,
-                           23 saldo pagato su prenotazione non in attesa (cancellata o già saldata)
+                           23 saldo pagato su prenotazione non in attesa (cancellata o già saldata),
+                           24 possibile doppia prenotazione, 25 pagamento arrivato su date occupate altrove
   A  (anche)               21 saldo ricevuto, 22 saldo scaduto e non pagato
   D (anche)               16 WhatsApp ancora da inviare agli ospiti (la sera)
 Regole: niente emoji o simboli nei testi; ogni notifica apre la pagina/scheda giusta;
@@ -38,9 +39,10 @@ GROUP_OF = {
     'arrival_tomorrow': 'D', 'departure_today': 'D', 'whatsapp_pending': 'D',
     'payment_orphan': 'E', 'email_failed': 'E', 'new_login': 'E', 'payment_on_closed': 'E',
     'payment_dispute': 'E', 'payment_dispute_closed': 'E', 'refund_external': 'E', 'refund_failed': 'E',
-    'balance_unexpected': 'E',
+    'balance_unexpected': 'E', 'double_booking': 'E', 'payment_conflict': 'E',
 }
-URGENT = {'payment_orphan', 'new_login', 'payment_on_closed', 'payment_dispute', 'refund_failed', 'balance_unexpected'}   # arrivano anche durante il silenzio notturno
+URGENT = {'payment_orphan', 'new_login', 'payment_on_closed', 'payment_dispute', 'refund_failed', 'balance_unexpected',
+          'double_booking', 'payment_conflict'}   # arrivano anche durante il silenzio notturno
 
 # Servizi di notifica ammessi (evita che il server venga usato per chiamare indirizzi arbitrari)
 ALLOWED_PUSH_HOSTS = ('fcm.googleapis.com', 'updates.push.services.mozilla.com', 'push.apple.com',
@@ -219,6 +221,17 @@ def build(kind: str, ctx: dict) -> dict:
                     body='Hai 1 messaggio WhatsApp da inviare a un ospite.' if n == 1 else
                          f'Hai {n} messaggi WhatsApp da inviare agli ospiti.',
                     discreet='Ci sono messaggi WhatsApp da inviare.', url='/admin/whatsapp')
+    if kind == 'double_booking':
+        b = ctx['booking']
+        url = f"/admin/calendar?date={b['check_in']}" if b.get('status') in ('external', 'blocked') else booking_url(b['id'])
+        return dict(title='Possibile doppia prenotazione', body=ctx.get('text') or 'Due prenotazioni occupano le stesse notti.',
+                    discreet='Due prenotazioni occupano le stesse notti: controlla subito.', url=url)
+    if kind == 'payment_conflict':
+        b = ctx['booking']
+        return dict(title='Pagamento da decidere: date già occupate',
+                    body=f"{nome(b)} ha pagato {euro(ctx.get('amount'))} per il soggiorno {periodo(b['check_in'], b['check_out'])}, ma le "
+                         f"date risultano occupate da {ctx.get('other') or 'qualcun altro'}. Non l'ho confermata: apri e decidi.",
+                    discreet='Un pagamento richiede una verifica urgente.', url=booking_url(b['id']))
     if kind == 'payment_on_closed':
         b = ctx['booking']
         return dict(title='Pagamento su prenotazione chiusa',

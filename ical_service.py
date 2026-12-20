@@ -26,7 +26,72 @@ def is_airbnb_horizon(src: str, summary, start: date, end: date) -> bool:
             and (end - start).days == 1 and (start - date.today()).days >= HORIZON_DAYS)
 
 
+_sync_lock = asyncio.Lock()      # una lettura alla volta
+FRESH_SECONDS = 60               # letti da meno di un minuto: non serve richiederli ad Airbnb/Booking
+
+
 async def ical_sync_run():
+    """Legge i calendari e controlla se sono nate doppie prenotazioni."""
+    async with _sync_lock:
+        result = await _sync()
+    # fuori dal blocco: chiudere un link di pagamento può richiedere a sua volta calendari aggiornati
+    await _check_conflicts()
+    return result
+
+
+async def _check_conflicts() -> None:
+    from conflicts import check_conflicts
+    try:
+        await check_conflicts()
+    except Exception:
+        logging.exception('Controllo delle doppie prenotazioni non riuscito')
+
+
+def _is_fresh(s: dict) -> bool:
+    try:
+        age = datetime.now(timezone.utc) - datetime.fromisoformat(s['last_ical_sync_at'])
+    except (KeyError, TypeError, ValueError):
+        return False
+    return age < timedelta(seconds=FRESH_SECONDS)
+
+
+async def refresh_calendars(max_wait: float = 8) -> None:
+    """Aggiorna i calendari subito prima di un passo importante (richiesta, accettazione, link, pagamento).
+
+    Non solleva mai errori e non fa aspettare più di `max_wait` secondi: se Airbnb o Booking non rispondono si
+    prosegue con le date già note (come prima) e la lettura finisce da sola in sottofondo."""
+    try:
+        s = await get_settings()
+        if not (s.get('ical_airbnb_url') or s.get('ical_booking_url')) or _is_fresh(s):
+            return
+
+        async def run():
+            async with _sync_lock:
+                if _is_fresh(await get_settings()):
+                    return              # letti da un'altra richiesta mentre aspettavamo
+                await _sync()
+            await _check_conflicts()
+
+        task = asyncio.create_task(run())
+        _background.add(task)
+        task.add_done_callback(_refresh_done)
+        done, _ = await asyncio.wait({task}, timeout=max_wait)
+        if not done:
+            logging.warning('Calendari lenti a rispondere: proseguo con le date già note')
+    except Exception:
+        logging.exception('Aggiornamento dei calendari non riuscito: proseguo con le date già note')
+
+
+_background: set = set()
+
+
+def _refresh_done(task: asyncio.Task) -> None:
+    _background.discard(task)
+    if not task.cancelled() and task.exception():
+        logging.error('Aggiornamento dei calendari non riuscito', exc_info=task.exception())
+
+
+async def _sync():
     s = await get_settings()
     urls = [
         ('airbnb', s.get('ical_airbnb_url', '')),

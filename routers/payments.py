@@ -10,7 +10,9 @@ import stripe
 from fastapi import APIRouter, HTTPException, Request, BackgroundTasks
 
 from db import db, get_settings, STRIPE_API_KEY, STRIPE_WEBHOOK_SECRET, FRONTEND_URL
+from conflicts import find_conflicts, who
 from email_helpers import _eur, owner_email, send_email_async
+from ical_service import refresh_calendars
 import messaging
 import money
 import payment_plan
@@ -61,6 +63,9 @@ async def _mark_paid(session_id: str, payment_intent: Optional[str]):
     if not tx:
         logging.error(f'Pagamento ricevuto per sessione sconosciuta {session_id}')
         return
+    if tx.get('payment_status') != 'paid' and (tx.get('metadata') or {}).get('payment_choice') != 'balance':
+        # prima di confermare: Airbnb o Booking hanno venduto le stesse notti mentre il link era aperto?
+        await refresh_calendars(max_wait=5)
     # aggiornamento atomico: solo il primo chiamante (webhook o polling) procede
     res = await db.payment_transactions.update_one(
         {'session_id': session_id, 'payment_status': {'$ne': 'paid'}},
@@ -87,6 +92,12 @@ async def _mark_paid(session_id: str, payment_intent: Optional[str]):
         # pagamento e avvisiamo subito il proprietario, che potrà rimborsare dal pannello.
         await _record_payment_on_closed(current, payment, tx)
         return
+
+    if current and current.get('status') in ('pending', 'awaiting_payment'):
+        taken = await find_conflicts(current)
+        if taken:
+            await _hold_payment(current, payment, tx, taken[0])
+            return
 
     # conferma solo se nel frattempo lo stato non è cambiato (es. cancellata in quel momento)
     query = {'id': tx['booking_id']}
@@ -115,13 +126,34 @@ async def _mark_paid(session_id: str, payment_intent: Optional[str]):
 
     booking = await db.bookings.find_one({'id': tx['booking_id']}, {'_id': 0})
     if booking:
-        asyncio.create_task(notify('booking_confirmed', booking=booking))
-        # il WhatsApp "richiesta accettata, paga qui" non serve più: ha pagato
-        await whatsapp_queue.cancel_for_booking(booking['id'], keys=['richiesta_accettata'])
-        asyncio.create_task(messaging.invia('prenotazione_confermata', booking, settings=settings))
-        asyncio.create_task(messaging.notify_owner('gestore_pagamento_ricevuto',
-                                                   messaging.booking_vars(booking, settings),
-                                                   booking=booking, settings=settings))
+        await _announce_confirmed(booking, settings)
+
+
+async def _announce_confirmed(booking: dict, settings: dict) -> None:
+    """Prenotazione pagata e confermata: messaggi all'ospite e al proprietario."""
+    asyncio.create_task(notify('booking_confirmed', booking=booking))
+    # il WhatsApp "richiesta accettata, paga qui" non serve più: ha pagato
+    await whatsapp_queue.cancel_for_booking(booking['id'], keys=['richiesta_accettata'])
+    asyncio.create_task(messaging.invia('prenotazione_confermata', booking, settings=settings))
+    asyncio.create_task(messaging.notify_owner('gestore_pagamento_ricevuto',
+                                               messaging.booking_vars(booking, settings),
+                                               booking=booking, settings=settings))
+
+
+async def _hold_payment(booking: dict, payment: dict, tx: dict, other: dict) -> None:
+    """Pagamento arrivato mentre le stesse notti risultano occupate altrove: i soldi sono registrati, ma la
+    prenotazione non si conferma da sola. Il proprietario sceglie dal pannello: conferma, oppure rimborsa."""
+    await db.bookings.update_one({'id': booking['id']}, {'$set': {**payment, 'paid_conflict': True}})
+    await whatsapp_queue.cancel_for_booking(booking['id'], keys=['richiesta_accettata'])
+    logging.critical(f"Pagamento ricevuto con date già occupate: {booking['id']} e {other['id']}")
+    await notify('payment_conflict', booking=booking, amount=tx.get('amount'), other=who(other))
+    _alert_owner('[Light Blue] ATTENZIONE: pagamento su date già occupate', (
+        f"<p>{html.escape(booking.get('guest_name') or 'Un ospite')} ha pagato <b>{tx.get('amount')} €</b> per il "
+        f"soggiorno dal {booking.get('check_in')} al {booking.get('check_out')}, ma quelle notti risultano occupate da "
+        f"<b>{html.escape(who(other))}</b> (dal {other.get('check_in')} al {other.get('check_out')}).</p>"
+        "<p>La prenotazione <b>non</b> è stata confermata e l'ospite non ha ricevuto la conferma. Aprila nel pannello: "
+        "se le date le avevi chiuse tu, premi <i>Conferma la prenotazione</i>; altrimenti contatta l'ospite e usa "
+        "<i>Cancella e rimborsa</i>.</p>"), key='gestore:pagamento_in_conflitto')
 
 
 async def _mark_balance_paid(tx: dict, payment_intent: Optional[str]) -> None:
@@ -448,6 +480,8 @@ async def create_booking_checkout(payload: BookingCreate, request: Request, back
     if (await get_settings()).get('booking_mode', 'request') != 'instant':
         raise HTTPException(403, 'Le prenotazioni online avvengono su richiesta: invia una richiesta di prenotazione.')
 
+    if await dates_available(payload.check_in, payload.check_out):
+        await refresh_calendars()      # libere per quanto ne sappiamo: chiediamo conferma ad Airbnb e Booking
     if not await dates_available(payload.check_in, payload.check_out):
         raise HTTPException(409, 'Date non disponibili')
 

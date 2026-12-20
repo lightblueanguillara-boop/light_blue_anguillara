@@ -15,13 +15,15 @@ from datetime import datetime, timezone, timedelta
 from fastapi import APIRouter, Depends, HTTPException, Request
 
 from auth import get_current_admin
+from conflicts import alert, find_conflicts, who
 from db import db, get_settings, FRONTEND_URL
+from ical_service import refresh_calendars
 import messaging
 import payment_plan
 import whatsapp_queue
 from models import Booking, BookingRequestCreate, RejectRequest, Subscriber
 from pricing import BLOCKING_STATUSES, compute_dual_pricing, dates_available
-from notifications import notify
+from notifications import _mark_once, notify
 from ratelimit import rate_limit
 
 router = APIRouter()
@@ -44,6 +46,8 @@ async def create_booking_request(payload: BookingRequestCreate, request: Request
     settings = await get_settings()
     if settings.get('booking_mode', 'request') != 'request':
         raise HTTPException(403, 'Le prenotazioni avvengono con pagamento immediato.')
+    if await dates_available(payload.check_in, payload.check_out):
+        await refresh_calendars()      # libere per quanto ne sappiamo: chiediamo conferma ad Airbnb e Booking
     if not await dates_available(payload.check_in, payload.check_out):
         raise HTTPException(409, 'Date non disponibili')
 
@@ -115,13 +119,22 @@ async def _get_booking(booking_id: str) -> dict:
     return b
 
 
+async def _require_free(b: dict) -> None:
+    """409 se nel frattempo le date sono state prese, dicendo da chi."""
+    if await dates_available(b['check_in'], b['check_out'], exclude_id=b['id']):
+        return
+    taken = await find_conflicts(b)
+    chi = f' da {who(taken[0])}' if taken else ''
+    raise HTTPException(409, f'Le date non sono più disponibili: risultano già occupate{chi}.')
+
+
 @router.post("/admin/bookings/{booking_id}/approve")
 async def approve_request(booking_id: str, admin=Depends(get_current_admin)):
+    await refresh_calendars()
     b = await _get_booking(booking_id)
     if b.get('status') != 'request':
         raise HTTPException(409, 'Questa richiesta non è più in attesa di risposta')
-    if not await dates_available(b['check_in'], b['check_out'], exclude_id=b['id']):
-        raise HTTPException(409, 'Le date non sono più disponibili (sovrapposizione con un\'altra prenotazione)')
+    await _require_free(b)
 
     if b.get('payment_choice') == 'property':
         return await _confirm_pay_at_property(b)
@@ -178,6 +191,7 @@ async def new_payment_link(booking_id: str, admin=Depends(get_current_admin)):
     """Richiesta accettata ma non pagata (link scaduto o perso): nuovo link, con nuova scadenza."""
     from routers.payments import _expire_session, latest_tx
 
+    await refresh_calendars()
     b = await _get_booking(booking_id)
     if b.get('status') not in ('awaiting_payment', 'expired') or not b.get('payment_url') \
             or b.get('payment_status') != 'unpaid':
@@ -187,11 +201,26 @@ async def new_payment_link(booking_id: str, admin=Depends(get_current_admin)):
         tx = await latest_tx(b['id'])
         if tx and await _expire_session(tx['session_id']) in ('complete', 'unknown'):
             raise HTTPException(409, 'Il pagamento risulta completato o in verifica: ricarica la pagina e riprova tra poco.')
-    if not await dates_available(b['check_in'], b['check_out'], exclude_id=b['id']):
-        raise HTTPException(409, "Le date non sono più disponibili (sovrapposizione con un'altra prenotazione)")
+    await _require_free(b)
     # un WhatsApp ancora da inviare con il vecchio link non serve più
     await whatsapp_queue.cancel_for_booking(b['id'], keys=['richiesta_accettata'])
     return await _send_payment_link(b, from_status=b['status'])
+
+
+@router.post("/admin/bookings/{booking_id}/confirm-paid")
+async def confirm_paid(booking_id: str, admin=Depends(get_current_admin)):
+    """Pagamento arrivato su date che risultavano occupate: il proprietario ha controllato e conferma lo stesso."""
+    from routers.payments import _announce_confirmed
+
+    res = await db.bookings.update_one(
+        {'id': booking_id, 'paid_conflict': True, 'status': {'$in': ['pending', 'awaiting_payment']},
+         'payment_status': {'$in': ['deposit_paid', 'fully_paid']}, 'refund_lock': {'$exists': False}},
+        {'$set': {'status': 'confirmed', 'decided_at': _now().isoformat()}, '$unset': {'paid_conflict': ''}})
+    if not res.modified_count:
+        raise HTTPException(409, 'Questa prenotazione non ha un pagamento da confermare: ricarica la pagina.')
+    b = await _get_booking(booking_id)
+    await _announce_confirmed(b, await get_settings())
+    return {'ok': True, 'booking': b}
 
 
 @router.post("/admin/bookings/{booking_id}/reject")
@@ -259,7 +288,16 @@ async def expire_requests():
 
     # 2) richieste accettate ma non pagate entro la scadenza
     for b in await db.bookings.find(
-            {'status': 'awaiting_payment', 'payment_due_at': {'$lt': now_iso}}, {'_id': 0}).to_list(200):
+            {'status': 'awaiting_payment', 'payment_status': 'unpaid', 'payment_due_at': {'$lt': now_iso}},
+            {'_id': 0}).to_list(200):
+        if b.get('conflict_closed_session'):
+            taken = [c for c in await find_conflicts(b) if c.get('status') == 'external']
+            if taken:
+                # link chiuso da noi per una doppia prenotazione: scrivere all'ospite «tempo scaduto, date di nuovo
+                # libere» sarebbe falso. Resta in attesa del proprietario, con un solo promemoria.
+                if await _mark_once(b['id'], 'conflict_reminder'):
+                    await alert(taken[0], b, 'closed')
+                continue
         tx = await latest_tx(b['id'])
         if tx and await _expire_session(tx['session_id']) in ('complete', 'unknown'):
             continue  # pagata all'ultimo momento (già confermata) o Stripe non raggiungibile: riprova dopo
