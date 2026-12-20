@@ -154,6 +154,64 @@ def test_6_7_external_new_and_removed(client, auth, pushes, monkeypatch):
     assert r['title'] == 'Prenotazione Airbnb rimossa' and 'tornate libere' in r['body'] and r['url'] == f'/admin/calendar?date={d(10)}'
 
 
+def _ics_named(*events):
+    body = b''.join(b'BEGIN:VEVENT\r\nUID:%s\r\nSUMMARY:%s\r\nDTSTART;VALUE=DATE:%s\r\nDTEND;VALUE=DATE:%s\r\nEND:VEVENT\r\n'
+                    % (uid.encode(), name.encode(), a.replace('-', '').encode(), b.replace('-', '').encode())
+                    for uid, name, a, b in events)
+    return b'BEGIN:VCALENDAR\r\nVERSION:2.0\r\n' + body + b'END:VCALENDAR\r\n'
+
+
+def test_airbnb_closed_dates_block_without_alerts(client, auth, pushes, mongo, monkeypatch):
+    """Airbnb chiude ogni notte l'ultimo giorno del calendario (tra un anno): date bloccate, nessun avviso."""
+    import requests
+    closed = 'Airbnb (Not available)'
+    client.put('/api/admin/settings', headers=auth, json={'ical_airbnb_url': 'https://airbnb.test/c.ics'})
+    feed = {'data': _ics_named(('vera', 'Reserved', d(10), d(12)), ('b1', closed, d(365), d(366)))}
+    monkeypatch.setattr(requests, 'get', lambda url, timeout=15: _Resp(200, feed['data']))
+    external = lambda: [p for p in pushes if p['kind'].startswith('external')]
+
+    def sync(*events):
+        feed['data'] = _ics_named(*events)
+        client.post('/api/admin/ical/sync', headers=auth)
+
+    client.post('/api/admin/ical/sync', headers=auth)
+    # anche i blocchi salvati prima di questa versione (senza il campo) vengono riconosciuti
+    mongo.bookings.update_many({}, {'$unset': {'external_block': ''}})
+    client.post('/api/admin/ical/sync', headers=auth)
+    sync(('vera', 'Reserved', d(10), d(12)))                                                  # mezzanotte: sparisce
+    sync(('vera', 'Reserved', d(10), d(12)), ('b2', closed, d(366), d(367)))                  # ricompare un giorno dopo
+    assert not external()
+    blocked = client.get('/api/availability', params={'start': d(360), 'end': d(370)}).json()['blocked_dates']
+    assert blocked == [d(366)]
+
+    sync(('vera', 'Reserved', d(10), d(12)), ('b2', 'Reserved', d(366), d(367)))              # il blocco diventa prenotazione
+    assert [p['kind'] for p in external()] == ['external_new']
+    sync(('b2', 'Reserved', d(366), d(367)))                                                  # prenotazione vera cancellata
+    assert [p['kind'] for p in external()] == ['external_new', 'external_removed']
+
+
+def test_booking_not_available_still_alerts(client, auth, pushes, monkeypatch):
+    """Booking.com chiama «CLOSED - Not available» anche le prenotazioni vere: l'avviso deve restare."""
+    import requests
+    client.put('/api/admin/settings', headers=auth, json={'ical_booking_url': 'https://booking.test/c.ics'})
+    feed = {'data': _ics_named(('a', 'CLOSED - Not available', d(10), d(12)))}
+    monkeypatch.setattr(requests, 'get', lambda url, timeout=15: _Resp(200, feed['data']))
+    client.post('/api/admin/ical/sync', headers=auth)
+    feed['data'] = _ics_named(('a', 'CLOSED - Not available', d(10), d(12)), ('b', 'CLOSED - Not available', d(20), d(23)))
+    client.post('/api/admin/ical/sync', headers=auth)
+    assert last(pushes, 'external_new')['title'] == 'Nuova prenotazione Booking.com'
+
+
+def test_period_shows_year_when_not_current():
+    y = datetime.now(notifications.ROME).year
+    p = notifications.periodo
+    assert p(f'{y}-11-24', f'{y}-11-27') == 'dal 24 al 27 novembre'
+    assert p(f'{y}-11-30', f'{y}-12-06') == 'dal 30 novembre al 6 dicembre'
+    assert p(f'{y + 1}-12-20', f'{y + 1}-12-21') == f'dal 20 al 21 dicembre {y + 1}'
+    assert p(f'{y + 1}-03-30', f'{y + 1}-04-02') == f'dal 30 marzo al 2 aprile {y + 1}'
+    assert p(f'{y}-12-31', f'{y + 1}-01-02') == f'dal 31 dicembre {y} al 2 gennaio {y + 1}'
+
+
 def test_8_ical_failing_after_one_hour(client, auth, pushes, mongo, monkeypatch):
     import requests
     client.put('/api/admin/settings', headers=auth, json={'ical_booking_url': 'https://booking.test/c.ics'})

@@ -66,11 +66,14 @@ def _d(iso: str) -> date:
 
 
 def periodo(check_in: str, check_out: str) -> str:
-    """'dal 24 al 27 novembre' / 'dal 30 novembre al 6 dicembre'."""
+    """'dal 24 al 27 novembre' / 'dal 30 novembre al 6 dicembre'; con l'anno se non è quello in corso."""
     a, b = _d(check_in), _d(check_out)
+    oggi = datetime.now(ROME).year
+    anno_a = f' {a.year}' if a.year != b.year else ''
+    anno_b = f' {b.year}' if anno_a or b.year != oggi else ''
     if a.month == b.month and a.year == b.year:
-        return f'dal {a.day} al {b.day} {MESI[b.month - 1]}'
-    return f'dal {a.day} {MESI[a.month - 1]} al {b.day} {MESI[b.month - 1]}'
+        return f'dal {a.day} al {b.day} {MESI[b.month - 1]}{anno_b}'
+    return f'dal {a.day} {MESI[a.month - 1]}{anno_a} al {b.day} {MESI[b.month - 1]}{anno_b}'
 
 
 def notti(b: dict) -> str:

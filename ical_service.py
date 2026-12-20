@@ -10,6 +10,17 @@ from icalendar import Calendar
 from db import db, get_settings
 from notifications import notify
 
+
+def is_airbnb_block(src: str, summary) -> bool:
+    """True se l'evento è solo una data chiusa su Airbnb («Airbnb (Not available)») e non una prenotazione («Reserved»).
+
+    Airbnb chiude da sola l'ultimo giorno del suo calendario (tra 12 mesi) e lo sposta ogni notte: senza questa
+    distinzione arrivava ogni mattina un avviso di finta prenotazione. Le date restano comunque bloccate.
+    Solo per Airbnb: Booking.com usa «CLOSED - Not available» anche per le prenotazioni vere.
+    """
+    return src == 'airbnb' and 'not available' in str(summary or '').lower()
+
+
 async def ical_sync_run():
     s = await get_settings()
     urls = [
@@ -44,6 +55,7 @@ async def ical_sync_run():
                 errors.append(f"{src}: calendario vuoto, date mantenute per sicurezza")
                 continue
             synced_sources.append(src)
+            blocks = 0
             for comp in cal.walk():
                 if comp.name == 'VEVENT':
                     try:
@@ -65,10 +77,13 @@ async def ical_sync_run():
                         uid = str(comp.get('uid', uuid.uuid4()))
                         booking_id = f"ext-{src}-{uid}"
 
+                        only_block = is_airbnb_block(src, comp.get('summary'))
+                        before = await db.bookings.find_one({'id': booking_id}, {'_id': 0, 'external_block': 1})
+
                         # LOGICA DI PROTEZIONE PREZZO:
                         # $set aggiorna solo i campi dinamici (date/stato)
                         # $setOnInsert scrive i campi statici SOLO alla creazione del record
-                        res = await db.bookings.update_one(
+                        await db.bookings.update_one(
                             {'id': booking_id}, 
                             {
                                 '$set': {
@@ -76,6 +91,7 @@ async def ical_sync_run():
                                     'check_out': end.isoformat(),
                                     'status': 'external',
                                     'source': src,
+                                    'external_block': only_block,
                                 },
                                 '$setOnInsert': {
                                     'id': booking_id,
@@ -91,13 +107,17 @@ async def ical_sync_run():
                         )
                         
                         new_external_ids.append(booking_id)
-                        if res.upserted_id is not None:
+                        blocks += only_block
+                        # nuova, oppure una data chiusa che è diventata una prenotazione vera
+                        if not only_block and (before is None or before.get('external_block')):
                             inserted.append(booking_id)
                         imported += 1
                         
                     except Exception as vevent_error:
                         logging.warning(f"Salto un evento iCal per errore parsing: {vevent_error}")
                         continue
+            if src == 'airbnb':
+                logging.info(f"Calendario airbnb: {blocks} date solo chiuse (senza avviso)")
 
         except Exception as e:
             logging.exception(f'Errore critico durante sync iCal per {src}: {e}')
@@ -156,7 +176,7 @@ async def _notify_changes(s: dict, urls, synced_sources, inserted_ids, removed) 
                                           {'_id': 0}).sort('check_in', 1).to_list(MAX_NOTIFY_PER_SYNC)
         for b in new_docs:
             await notify('external_new', booking=b)
-        gone = sorted([b for b in removed if b.get('source') == src and b.get('check_out', '') >= today],
+        gone = sorted([b for b in removed if b.get('source') == src and not b.get('external_block') and b.get('check_out', '') >= today],
                       key=lambda b: b['check_in'])[:MAX_NOTIFY_PER_SYNC]
         for b in gone:
             await notify('external_removed', booking=b)
