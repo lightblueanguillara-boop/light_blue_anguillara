@@ -11,14 +11,19 @@ from db import db, get_settings
 from notifications import notify
 
 
-def is_airbnb_block(src: str, summary) -> bool:
-    """True se l'evento è solo una data chiusa su Airbnb («Airbnb (Not available)») e non una prenotazione («Reserved»).
+HORIZON_DAYS = 363   # con un po' di margine: il limite cade a 365/366 giorni da oggi
 
-    Airbnb chiude da sola l'ultimo giorno del suo calendario (tra 12 mesi) e lo sposta ogni notte: senza questa
-    distinzione arrivava ogni mattina un avviso di finta prenotazione. Le date restano comunque bloccate.
-    Solo per Airbnb: Booking.com usa «CLOSED - Not available» anche per le prenotazioni vere.
+
+def is_airbnb_horizon(src: str, summary, start: date, end: date) -> bool:
+    """True solo per la notte che Airbnb chiude da sola in fondo al calendario (tra un anno) e sposta ogni notte:
+    resta bloccata ma senza avvisi, altrimenti ogni mattina sembrava arrivare una prenotazione.
+
+    La scritta «Not available» da sola NON basta: in questo calendario Airbnb la usa anche per le prenotazioni vere
+    (verificato con il proprietario il 2026-12-20). Se una prenotazione vera cade proprio su quella notte, l'avviso
+    arriva qualche giorno dopo, quando la data esce dal limite.
     """
-    return src == 'airbnb' and 'not available' in str(summary or '').lower()
+    return (src == 'airbnb' and 'not available' in str(summary or '').lower()
+            and (end - start).days == 1 and (start - date.today()).days >= HORIZON_DAYS)
 
 
 async def ical_sync_run():
@@ -77,8 +82,8 @@ async def ical_sync_run():
                         uid = str(comp.get('uid', uuid.uuid4()))
                         booking_id = f"ext-{src}-{uid}"
 
-                        only_block = is_airbnb_block(src, comp.get('summary'))
-                        before = await db.bookings.find_one({'id': booking_id}, {'_id': 0, 'external_block': 1})
+                        horizon = is_airbnb_horizon(src, comp.get('summary'), start, end)
+                        before = await db.bookings.find_one({'id': booking_id}, {'_id': 0, 'horizon_block': 1})
 
                         # LOGICA DI PROTEZIONE PREZZO:
                         # $set aggiorna solo i campi dinamici (date/stato)
@@ -91,8 +96,9 @@ async def ical_sync_run():
                                     'check_out': end.isoformat(),
                                     'status': 'external',
                                     'source': src,
-                                    'external_block': only_block,
+                                    'horizon_block': horizon,
                                 },
+                                '$unset': {'external_block': ''},   # campo della versione precedente
                                 '$setOnInsert': {
                                     'id': booking_id,
                                     'guest_name': f"Ospite {src.capitalize()}",
@@ -107,9 +113,9 @@ async def ical_sync_run():
                         )
                         
                         new_external_ids.append(booking_id)
-                        blocks += only_block
-                        # nuova, oppure una data chiusa che è diventata una prenotazione vera
-                        if not only_block and (before is None or before.get('external_block')):
+                        blocks += horizon
+                        # nuova, oppure una notte limite che si è rivelata una prenotazione vera
+                        if not horizon and (before is None or before.get('horizon_block')):
                             inserted.append(booking_id)
                         imported += 1
                         
@@ -117,7 +123,7 @@ async def ical_sync_run():
                         logging.warning(f"Salto un evento iCal per errore parsing: {vevent_error}")
                         continue
             if src == 'airbnb':
-                logging.info(f"Calendario airbnb: {blocks} date solo chiuse (senza avviso)")
+                logging.info(f"Calendario airbnb: {blocks} notti al limite dei 12 mesi (senza avviso)")
 
         except Exception as e:
             logging.exception(f'Errore critico durante sync iCal per {src}: {e}')
@@ -176,7 +182,7 @@ async def _notify_changes(s: dict, urls, synced_sources, inserted_ids, removed) 
                                           {'_id': 0}).sort('check_in', 1).to_list(MAX_NOTIFY_PER_SYNC)
         for b in new_docs:
             await notify('external_new', booking=b)
-        gone = sorted([b for b in removed if b.get('source') == src and not b.get('external_block') and b.get('check_out', '') >= today],
+        gone = sorted([b for b in removed if b.get('source') == src and not b.get('horizon_block') and b.get('check_out', '') >= today],
                       key=lambda b: b['check_in'])[:MAX_NOTIFY_PER_SYNC]
         for b in gone:
             await notify('external_removed', booking=b)

@@ -161,33 +161,45 @@ def _ics_named(*events):
     return b'BEGIN:VCALENDAR\r\nVERSION:2.0\r\n' + body + b'END:VCALENDAR\r\n'
 
 
-def test_airbnb_closed_dates_block_without_alerts(client, auth, pushes, mongo, monkeypatch):
-    """Airbnb chiude ogni notte l'ultimo giorno del calendario (tra un anno): date bloccate, nessun avviso."""
+def test_airbnb_horizon_night_no_alert_but_real_bookings_alert(client, auth, pushes, mongo, monkeypatch):
+    """La notte che Airbnb chiude tra un anno e sposta ogni giorno: bloccata, nessun avviso.
+    Le prenotazioni vere hanno la stessa scritta «Not available» e devono avvisare."""
     import requests
-    closed = 'Airbnb (Not available)'
+    na = 'Airbnb (Not available)'
     client.put('/api/admin/settings', headers=auth, json={'ical_airbnb_url': 'https://airbnb.test/c.ics'})
-    feed = {'data': _ics_named(('vera', 'Reserved', d(10), d(12)), ('b1', closed, d(365), d(366)))}
+    feed = {}
     monkeypatch.setattr(requests, 'get', lambda url, timeout=15: _Resp(200, feed['data']))
-    external = lambda: [p for p in pushes if p['kind'].startswith('external')]
+    external = lambda: [p['kind'] for p in pushes if p['kind'].startswith('external')]
 
     def sync(*events):
         feed['data'] = _ics_named(*events)
         client.post('/api/admin/ical/sync', headers=auth)
 
-    client.post('/api/admin/ical/sync', headers=auth)
-    # anche i blocchi salvati prima di questa versione (senza il campo) vengono riconosciuti
-    mongo.bookings.update_many({}, {'$unset': {'external_block': ''}})
-    client.post('/api/admin/ical/sync', headers=auth)
-    sync(('vera', 'Reserved', d(10), d(12)))                                                  # mezzanotte: sparisce
-    sync(('vera', 'Reserved', d(10), d(12)), ('b2', closed, d(366), d(367)))                  # ricompare un giorno dopo
+    vera = ('vera', na, d(10), d(12))
+    sync(vera, ('b1', na, d(365), d(366)))
+    # dati lasciati dalla versione precedente: il passaggio a questa non genera avvisi
+    mongo.bookings.update_many({}, {'$unset': {'horizon_block': ''}, '$set': {'external_block': True}})
+    sync(vera, ('b1', na, d(365), d(366)))
+    assert mongo.bookings.count_documents({'external_block': {'$exists': True}}) == 0
+    sync(vera)                                                   # mezzanotte: la notte limite sparisce
+    sync(vera, ('b2', na, d(366), d(367)))                       # e ricompare un giorno dopo
     assert not external()
     blocked = client.get('/api/availability', params={'start': d(360), 'end': d(370)}).json()['blocked_dates']
     assert blocked == [d(366)]
 
-    sync(('vera', 'Reserved', d(10), d(12)), ('b2', 'Reserved', d(366), d(367)))              # il blocco diventa prenotazione
-    assert [p['kind'] for p in external()] == ['external_new']
-    sync(('b2', 'Reserved', d(366), d(367)))                                                  # prenotazione vera cancellata
-    assert [p['kind'] for p in external()] == ['external_new', 'external_removed']
+    una_notte = ('n1', na, d(30), d(31))
+    sync(vera, una_notte, ('b2', na, d(366), d(367)))            # prenotazione vera, anche di una sola notte
+    assert external() == ['external_new']
+    sync(vera, ('b2', na, d(366), d(367)))                       # cancellata
+    assert external() == ['external_new', 'external_removed']
+    sync(vera, ('b2', na, d(366), d(367)), ('lunga', na, d(364), d(368)))   # lontana ma di più notti: avvisa
+    assert external() == ['external_new', 'external_removed', 'external_new']
+
+    # una prenotazione vera nata sulla notte limite: avvisa quando la data esce dal limite
+    mongo.bookings.insert_one({'id': 'ext-airbnb-x', 'status': 'external', 'source': 'airbnb', 'check_in': d(362),
+                               'check_out': d(363), 'horizon_block': True})
+    sync(vera, ('lunga', na, d(364), d(368)), ('b2', na, d(366), d(367)), ('x', na, d(362), d(363)))
+    assert external().count('external_new') == 3
 
 
 def test_booking_not_available_still_alerts(client, auth, pushes, monkeypatch):
