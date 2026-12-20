@@ -26,6 +26,17 @@ def is_airbnb_horizon(src: str, summary, start: date, end: date) -> bool:
             and (end - start).days == 1 and (start - date.today()).days >= HORIZON_DAYS)
 
 
+async def _started_stay(src: str, start: date, end: date):
+    """Soggiorno già iniziato che la piattaforma ora mostra accorciato (toglie le notti passate), con lo stesso
+    codice o con uno nuovo: si riconosce dalla stessa partenza. Serve a non perdere notti e importo ricevuto."""
+    today = date.today().isoformat()
+    if end.isoformat() <= today:
+        return None
+    return await db.bookings.find_one(
+        {'source': src, 'status': 'external', 'check_out': end.isoformat(),
+         'check_in': {'$lt': min(today, start.isoformat())}}, {'_id': 0})
+
+
 _sync_lock = asyncio.Lock()      # una lettura alla volta
 FRESH_SECONDS = 60               # letti da meno di un minuto: non serve richiederli ad Airbnb/Booking
 
@@ -101,6 +112,7 @@ async def _sync():
     new_external_ids = []
     synced_sources = []   # piattaforme scaricate con successo
     errors = []
+    replaced = []         # stesso soggiorno, tornato con un codice nuovo: la copia vecchia va tolta
     inserted = []         # prenotazioni esterne comparse per la prima volta (per le notifiche)
 
     for src, url in urls:
@@ -150,6 +162,14 @@ async def _sync():
                         horizon = is_airbnb_horizon(src, comp.get('summary'), start, end)
                         before = await db.bookings.find_one({'id': booking_id}, {'_id': 0, 'horizon_block': 1})
 
+                        started = await _started_stay(src, start, end)
+                        kept = {}
+                        if started:
+                            start = date.fromisoformat(started['check_in'])
+                            if started['id'] != booking_id:
+                                replaced.append(started['id'])
+                                kept = {k: started[k] for k in ('platform_payout', 'not_a_stay') if k in started}
+
                         # LOGICA DI PROTEZIONE PREZZO:
                         # $set aggiorna solo i campi dinamici (date/stato)
                         # $setOnInsert scrive i campi statici SOLO alla creazione del record
@@ -172,6 +192,7 @@ async def _sync():
                                     'deposit_amount': 0,
                                     'payment_status': 'unpaid',
                                     'created_at': datetime.now(timezone.utc).isoformat(),
+                                    **kept,
                                 }
                             }, 
                             upsert=True
@@ -180,7 +201,7 @@ async def _sync():
                         new_external_ids.append(booking_id)
                         blocks += horizon
                         # nuova, oppure una notte limite che si è rivelata una prenotazione vera
-                        if not horizon and (before is None or before.get('horizon_block')):
+                        if not horizon and not started and (before is None or before.get('horizon_block')):
                             inserted.append(booking_id)
                         imported += 1
                         
@@ -202,7 +223,13 @@ async def _sync():
     # bloccata in più che una doppia prenotazione.
     removed = []
     if synced_sources:
-        stale_query = {'source': {'$in': synced_sources}, 'status': 'external', 'id': {'$nin': new_external_ids}}
+        # I soggiorni FINITI restano (le piattaforme li tolgono dal calendario, ma servono per notti e incassi),
+        # e così quelli in corso di cui il proprietario ha già scritto l'importo ricevuto.
+        today = date.today().isoformat()
+        await db.bookings.delete_many({'id': {'$in': [i for i in replaced if i not in new_external_ids]}})
+        stale_query = {'source': {'$in': synced_sources}, 'status': 'external', 'id': {'$nin': new_external_ids},
+                       '$or': [{'horizon_block': True},
+                               {'check_out': {'$gt': today}, 'platform_payout': None}]}
         removed = await db.bookings.find(stale_query, {'_id': 0}).to_list(500)
         await db.bookings.delete_many(stale_query)
 

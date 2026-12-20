@@ -193,6 +193,12 @@ class BookingUpdate(BaseModel):
     def _date_format(cls, v):
         return _validate_iso_date(v)
 
+class PlatformPayoutUpdate(BaseModel):
+    """Soggiorno Airbnb/Booking: quanto ha ricevuto il proprietario, oppure «non era una prenotazione»."""
+    amount: Optional[float] = Field(default=None, ge=0, le=100000, allow_inf_nan=False)
+    not_a_stay: bool = False
+
+
 class ContactMessage(BaseModel):
     id: str = Field(default_factory=lambda: str(uuid.uuid4()))
     name: str

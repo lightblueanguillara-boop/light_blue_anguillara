@@ -200,7 +200,8 @@ def test_empty_calendar_without_future_bookings_is_fine(client, mongo, auth, mon
     client.put('/api/admin/settings', headers=auth, json={'ical_airbnb_url': 'https://airbnb.test/cal.ics'})
     monkeypatch.setattr(requests, 'get', lambda url, timeout=15: _Resp(200, EMPTY_ICS))
     r = client.post('/api/admin/ical/sync', headers=auth).json()
-    assert not r['errors'] and mongo.bookings.count_documents({'id': 'ext-airbnb-old'}) == 0
+    # il soggiorno finito resta: serve per le notti e gli incassi in Panoramica
+    assert not r['errors'] and mongo.bookings.count_documents({'id': 'ext-airbnb-old'}) == 1
 
 
 def test_normal_calendar_still_removes_cancelled_bookings(client, mongo, auth, monkeypatch):

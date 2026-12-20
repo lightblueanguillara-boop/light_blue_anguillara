@@ -3,7 +3,7 @@ import asyncio
 import logging
 import uuid
 import urllib.parse
-from datetime import datetime, timezone
+from datetime import date, datetime, timezone
 
 import stripe
 from fastapi import APIRouter, Depends, HTTPException
@@ -14,7 +14,7 @@ from email_helpers import is_placeholder_email, _it_date
 import messaging
 import payment_plan
 import whatsapp_queue
-from models import BookingUpdate, RefundRequest, _validate_iso_date
+from models import BookingUpdate, PlatformPayoutUpdate, RefundRequest, _validate_iso_date
 from pricing import BLOCKING_STATUSES, compute_refund_amount
 import money
 
@@ -179,6 +179,25 @@ async def update_booking(booking_id: str, updates: BookingUpdate, admin=Depends(
         await messaging.invia('prenotazione_modificata', updated_booking)
 
     return updated_booking
+
+@router.put("/admin/bookings/{booking_id}/platform-payout")
+async def set_platform_payout(booking_id: str, payload: PlatformPayoutUpdate, admin=Depends(get_current_admin)):
+    """Scrive quanto Airbnb/Booking hanno versato per un soggiorno. Nessun messaggio parte verso gli ospiti."""
+    decoded_id = urllib.parse.unquote(booking_id)
+    b = await db.bookings.find_one({'id': decoded_id}, {'_id': 0})
+    if not b:
+        raise HTTPException(404, 'Prenotazione non trovata')
+    if b.get('status') != 'external':
+        raise HTTPException(400, "L'importo ricevuto si scrive solo sulle prenotazioni di Airbnb e Booking")
+    if b['check_in'] > date.today().isoformat():
+        raise HTTPException(400, "Potrai scrivere l'importo dal giorno di arrivo")
+    await db.bookings.update_one({'id': decoded_id}, {'$set': {
+        'platform_payout': None if payload.not_a_stay or payload.amount is None else round(payload.amount, 2),
+        'not_a_stay': payload.not_a_stay,
+        'updated_at': datetime.now(timezone.utc).isoformat(),
+    }})
+    return await db.bookings.find_one({'id': decoded_id}, {'_id': 0})
+
 
 @router.delete("/admin/bookings/{booking_id}")
 async def delete_booking(booking_id: str, admin=Depends(get_current_admin)):

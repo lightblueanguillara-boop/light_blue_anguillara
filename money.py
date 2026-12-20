@@ -29,6 +29,16 @@ def received(b: dict) -> float:
     return 0.0
 
 
+def is_platform_stay(b: dict) -> bool:
+    """Soggiorno arrivato dal calendario di Airbnb/Booking: non la notte limite né le date chiuse a mano là."""
+    return b.get('status') == 'external' and not b.get('horizon_block') and not b.get('not_a_stay')
+
+
+def platform_payout(b: dict) -> float:
+    """Quanto Airbnb/Booking hanno versato al proprietario, scritto a mano: i calendari non contengono prezzi."""
+    return round(_f(b.get('platform_payout')), 2) if is_platform_stay(b) else 0.0
+
+
 def refunded(b: dict) -> float:
     return round(_f(b.get('refund_amount')), 2) if received(b) else 0.0
 

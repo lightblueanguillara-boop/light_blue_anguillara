@@ -58,22 +58,27 @@ def _month_of(b):
 @router.get("/admin/analytics")
 async def analytics(admin=Depends(get_current_admin)):
     """Statistiche degli ultimi 12 mesi (per mese di arrivo) e confronto con gli stessi mesi dell'anno prima.
-    Guadagni: quanto è stato incassato davvero meno i rimborsi (anche acconti e cancellazioni non rimborsate).
+    Guadagni: quanto è stato incassato davvero meno i rimborsi (anche acconti e cancellazioni non rimborsate),
+    più quanto il proprietario ha scritto di aver ricevuto da Airbnb e Booking.
     Notti: confermate e saldate + Airbnb/Booking."""
     bookings = await db.bookings.find({}, {'_id': 0}).to_list(10000)
     today = datetime.now(timezone.utc).date()
 
     paid = [b for b in bookings if b.get('status') == 'confirmed' and b.get('payment_status') == 'fully_paid']
-    external = [b for b in bookings if b.get('status') == 'external']
+    external = [b for b in bookings if b.get('status') == 'external' and not b.get('not_a_stay')]
 
     def window(back):
         keys = _month_keys(today, back=back)
-        rows = {k: {'year': k[0], 'month': k[1], 'label': f'{k[1]:02d}/{k[0]}', 'nights': 0, 'revenue': 0.0}
+        rows = {k: {'year': k[0], 'month': k[1], 'label': f'{k[1]:02d}/{k[0]}', 'nights': 0, 'revenue': 0.0,
+                    'site': 0.0, 'airbnb': 0.0, 'booking': 0.0}
                 for k in keys}
         for b in bookings:
             k = _month_of(b)
             if k in rows:
-                rows[k]['revenue'] = round(rows[k]['revenue'] + money.net(b), 2)
+                for who, amount in (('site', money.net(b)), (b.get('source'), money.platform_payout(b))):
+                    if amount:
+                        rows[k][who] = round(rows[k][who] + amount, 2)
+                        rows[k]['revenue'] = round(rows[k]['revenue'] + amount, 2)
         for b in paid + external:
             k = _month_of(b)
             if k in rows:
@@ -82,10 +87,30 @@ async def analytics(admin=Depends(get_current_admin)):
 
     months, previous = window(0), window(1)
     confirmed = [b for b in bookings if b.get('status') == 'confirmed']
+
+    # soggiorni Airbnb/Booking finiti a cui manca l'importo: senza, il totale è più basso del vero
+    def missing(rows):
+        keys = {(r['year'], r['month']) for r in rows}
+        return sorted((b for b in bookings if money.is_platform_stay(b) and b.get('platform_payout') is None
+                       and b['check_out'] <= today.isoformat() and _month_of(b) in keys),
+                      key=lambda b: b['check_in'], reverse=True)
+
+    def total(rows, key):
+        return round(sum(m[key] for m in rows), 2)
+
+    to_fill = missing(months)
+    # il confronto con l'anno prima vale solo se i due periodi contano le stesse cose
+    platforms_now = total(months, 'airbnb') + total(months, 'booking')
+    platforms_prev = total(previous, 'airbnb') + total(previous, 'booking')
+    comparable = not to_fill and not missing(previous) and bool(platforms_now) == bool(platforms_prev)
     return {
         'monthly': months,
+        'missing_payouts': [{'id': b['id'], 'source': b.get('source'), 'check_in': b['check_in'],
+                             'check_out': b['check_out']} for b in to_fill],
         'totals': {
             'revenue': round(sum(m['revenue'] for m in months), 2),
+            'revenue_by_source': {k: total(months, k) for k in ('site', 'airbnb', 'booking')},
+            'revenue_comparable': comparable,
             'revenue_prev': round(sum(m['revenue'] for m in previous), 2),
             'nights': sum(m['nights'] for m in months),
             'nights_prev': sum(m['nights'] for m in previous),
