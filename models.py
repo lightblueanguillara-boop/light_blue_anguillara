@@ -187,6 +187,11 @@ class BookingUpdate(BaseModel):
     check_in: Optional[str] = None
     check_out: Optional[str] = None
     is_refundable: Optional[bool] = None
+    guest_phone: Optional[str] = Field(default=None, max_length=40)
+    adults: Optional[int] = Field(default=None, ge=1, le=10)
+    children: Optional[int] = Field(default=None, ge=0, le=10)
+    notes: Optional[str] = Field(default=None, max_length=2000)
+    total_price: Optional[float] = Field(default=None, ge=0, le=100000, allow_inf_nan=False)
 
     @field_validator('check_in', 'check_out')
     @classmethod

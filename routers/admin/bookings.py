@@ -126,6 +126,16 @@ async def update_booking(booking_id: str, updates: BookingUpdate, admin=Depends(
     if not current_b and decoded_id != booking_id:
         current_b = await db.bookings.find_one({'id': booking_id})
 
+    for k in ('guest_phone', 'adults', 'children', 'notes', 'total_price'):
+        if k in patch and patch[k] is None:
+            del patch[k]                # campo non compilato: resta com'era
+    if 'guest_phone' in patch:
+        patch['guest_phone'] = patch['guest_phone'].strip()
+    if current_b and 'total_price' in patch:
+        patch['total_price'] = round(patch['total_price'], 2)
+        if patch['total_price'] != round(float(current_b.get('total_price') or 0), 2):
+            await _check_price_editable(current_b)
+
     if current_b:
         new_check_in = patch.get('check_in', current_b.get('check_in'))
         new_check_out = patch.get('check_out', current_b.get('check_out'))
@@ -171,6 +181,9 @@ async def update_booking(booking_id: str, updates: BookingUpdate, admin=Depends(
         await messaging.booking_dates_changed(updated_booking['id'])
         updated_booking = await db.bookings.find_one({'id': updated_booking['id']}, {'_id': 0})
 
+    if current_b and 'guest_phone' in patch and patch['guest_phone'] != (current_b.get('guest_phone') or ''):
+        await whatsapp_queue.change_phone(current_b['id'], patch['guest_phone'])
+
     # Il messaggio all'ospite parte solo se cambiano dati che lo riguardano (non per stato/pagamento)
     guest_relevant = {'check_in', 'check_out', 'guest_name', 'guest_email', 'is_refundable', 'adults', 'children',
                       'total_price'}
@@ -179,6 +192,17 @@ async def update_booking(booking_id: str, updates: BookingUpdate, admin=Depends(
         await messaging.invia('prenotazione_modificata', updated_booking)
 
     return updated_booking
+
+async def _check_price_editable(b: dict) -> None:
+    """Il prezzo si cambia a mano solo se non ci sono pagamenti online fatti o in corso: altrimenti incassi,
+    saldo e rimborsi non corrisponderebbero più ai soldi passati da Stripe."""
+    if b.get('status') == 'external':
+        raise HTTPException(400, 'Per Airbnb e Booking scrivi la cifra in «Quanto hai ricevuto», nella scheda della prenotazione.')
+    if b.get('payment_intent_id') or await _stripe_payment_intent(b):
+        raise HTTPException(409, "Il prezzo non si può cambiare: l'ospite ha già pagato online.")
+    if b.get('status') != 'confirmed':
+        raise HTTPException(409, 'Il prezzo si può cambiare solo sulle prenotazioni confermate e non pagate online.')
+
 
 @router.put("/admin/bookings/{booking_id}/platform-payout")
 async def set_platform_payout(booking_id: str, payload: PlatformPayoutUpdate, admin=Depends(get_current_admin)):

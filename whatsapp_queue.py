@@ -118,5 +118,15 @@ async def cancel_for_booking(booking_id: str, keys=None, keep=()) -> int:
     return res.modified_count
 
 
+async def change_phone(booking_id: str, phone: str) -> None:
+    """Telefono corretto dal pannello: i messaggi ancora da inviare vanno al numero nuovo (senza numero si tolgono)."""
+    number = normalize_phone(phone)
+    if not number:
+        await cancel_for_booking(booking_id)
+        return
+    await db.whatsapp_queue.update_many({'booking_id': booking_id, 'status': PENDING}, {'$set': {
+        'phone': number, 'updated_at': datetime.now(timezone.utc).isoformat()}})
+
+
 async def pending_count() -> int:
     return await db.whatsapp_queue.count_documents({'status': PENDING})
