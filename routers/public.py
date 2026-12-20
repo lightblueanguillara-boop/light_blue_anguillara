@@ -1,7 +1,7 @@
 """Public routes: villa info, availability, contact, newsletter, iCal export, and Gallery."""
 import asyncio
 import re
-from datetime import datetime, timezone, timedelta
+from datetime import date, datetime, timezone, timedelta
 from typing import List
 
 from fastapi import APIRouter, HTTPException, Request, Response
@@ -241,13 +241,24 @@ async def last_minute():
     }
 
 
+# accettata (in attesa del pagamento), confermata, chiusa dal pannello. Non le richieste ancora da valutare.
+EXPORTED_STATUSES = ['awaiting_payment', 'confirmed', 'blocked']
+
+
 @router.get("/ical/export.ics")
 async def export_ical():
+    """Calendario che Airbnb e Booking.com leggono dal sito: solo le date che loro non possono conoscere.
+
+    - Prenotazioni del sito e inserite a mano, da quando il proprietario accetta la richiesta; date chiuse dal pannello.
+    - Mai le date arrivate da Airbnb/Booking: le due piattaforme se le scambiano già da sole e, rimandandole indietro,
+      una prenotazione cancellata potrebbe restare bloccata.
+    - Nessun dato degli ospiti: il link è pubblico."""
     cal = Calendar()
     cal.add('prodid', '-//Light Blue Anguillara Sabazia//IT')
     cal.add('version', '2.0')
     bookings = await db.bookings.find(
-        {'status': {'$in': BLOCKING_STATUSES}}, {'_id': 0}
+        {'status': {'$in': EXPORTED_STATUSES}, 'source': {'$nin': ['airbnb', 'booking']},
+         'check_out': {'$gt': date.today().isoformat()}}, {'_id': 0}
     ).to_list(10000)
     for b in bookings:
         ev = Event()
